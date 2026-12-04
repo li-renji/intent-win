@@ -73,13 +73,15 @@ def _run_companion_agent(ctx, base, model, key, messages):
 class Context:
     """装配好的运行时（config + ToolBus + 浏览器 + 会话历史）。"""
 
-    def __init__(self, cfg, bus, browser, history):
+    def __init__(self, cfg, bus, browser, history, engine=None):
         self.cfg = cfg
         self.bus = bus
         self.browser = browser
         self.history = history
         self.agent = AgentLoop(cfg, bus, browser, history)
-        self.engine = LocalEngine(cfg)
+        # 桌面端(agent/app.py)会注入自己的 LocalEngine 实例，好让 GUI 面板
+        # 控制同一个引擎；无界面入口(agent/main.py)不传，这里自建一个。
+        self.engine = engine if engine is not None else LocalEngine(cfg)
 
     def endpoint(self):
         """解析本次请求实际端点：本地引擎优先，不可用时按策略降级。"""
