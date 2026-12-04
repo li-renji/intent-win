@@ -1623,6 +1623,94 @@ body:has(.side-panel.open) .tb-right{
 }
 .msgs>.msg{max-width:min(780px,92%)!important;margin-left:auto!important;margin-right:auto!important}
 </style>
+<style id="uiQuietMinimal">
+/* ============================================================
+   Quiet Minimal · 内容优先、界面隐形
+   方向：纯文字背景板 / 少图标 / 强调色只留给动作 / 呼吸留白
+   一键回滚：删除本 style 块即可回到 11-25 三问题修正版。
+   红线（本块一律不碰）：
+     - .side/.main/.topbar/.input-box 的三层配色与 background
+     - #sideToggleBtn / .tb-panel / .tb-right 的侧栏开关与左移逻辑
+     - .more-pop/.ctx-pop/.search-sug 的不透明背景
+     - .msgs>.msg 的居中规则
+   ============================================================ */
+:root,html[data-theme="light"]{
+  --qm-font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+body{font-family:var(--qm-font)!important}
+
+/* ---- 1) 正文节奏：字号略提、行高拉开，层次靠字重而非装饰 ---- */
+.bubble{font-size:15px!important;line-height:1.8!important}
+.bubble .md-p{line-height:1.8!important;margin:6px 0!important}
+.bubble .md-h{font-size:16px!important;line-height:1.5!important}
+.msg{margin-bottom:24px!important}
+.msgs{padding-top:66px!important;padding-bottom:150px!important}
+
+/* ---- 2) 左上「快捷任务」：渐变蓝点 → 纯文字标签 ---- */
+.dotpill .dp-core{
+  width:auto!important;height:32px!important;padding:0 12px!important;
+  background:transparent!important;border:1px solid var(--border)!important;
+  border-radius:9px!important;box-shadow:none!important;color:var(--sub)!important;
+  transition:background .18s,color .18s,border-color .18s!important;
+}
+.dotpill .dp-core:hover{
+  background:var(--hover-2)!important;color:var(--txt)!important;
+  border-color:var(--border-strong)!important;
+}
+.dotpill.open .dp-core{width:auto!important}
+.dotpill .dp-ic{display:none!important}
+.dotpill .dp-t{
+  max-width:none!important;opacity:1!important;margin-left:0!important;
+  font-size:12.5px!important;font-weight:500!important;
+}
+.dotpill .dp-card{border-radius:12px!important}
+
+/* ---- 3) 顶栏：地址栏与额度去边框、纯文字，只留动作可点 ---- */
+.tb-title{font-size:14px!important;font-weight:600!important}
+.addr-bar{background:transparent!important;border-color:var(--border)!important;box-shadow:none!important}
+.addr-bar:focus-within{box-shadow:none!important;border-color:var(--border-strong)!important}
+.addr-bar svg{opacity:.5}
+.addr-bar input{font-size:12.5px!important}
+.addr-bar .addr-go{
+  background:transparent!important;color:var(--ur-accent)!important;
+  padding:3px 9px!important;font-size:12px!important;font-weight:500!important;
+}
+.addr-bar .addr-go:hover{background:var(--hover-2)!important;filter:none!important}
+.tb-act.quota-pill{
+  border:0!important;background:transparent!important;
+  color:var(--sub)!important;font-size:12px!important;
+}
+.tb-act.quota-pill:hover{background:var(--hover-2)!important}
+
+/* ---- 4) 输入区：安静的生产力输入面 ---- */
+.input-box{border-radius:12px!important;padding:10px 12px!important}
+.input-box:focus-within{box-shadow:0 0 0 1px var(--border-strong)!important}
+textarea{font-size:14.5px!important;line-height:1.7!important}
+.ib-plus{
+  width:32px!important;height:32px!important;border:0!important;
+  background:transparent!important;color:var(--ter)!important;
+  font-size:18px!important;border-radius:8px!important;
+}
+.ib-plus:hover{background:var(--hover-2)!important}
+.ib-foot{gap:14px!important;padding:4px 4px 0!important}
+.send{
+  height:34px!important;padding:0 15px!important;border-radius:9px!important;
+  font-size:12px!important;font-weight:600!important;box-shadow:none!important;
+}
+.ib-hint{font-size:10.5px!important;opacity:.7!important}
+.ms{
+  height:26px!important;border-radius:7px!important;
+  background:transparent!important;font-size:12px!important;
+}
+.ms-dot{display:none!important}
+.gauge{width:26px!important;height:26px!important}
+
+/* ---- 5) 左栏纯文字导航：去掉四项小图标，文字即全部信息 ---- */
+.side-foot .btn svg{display:none!important}
+.side-foot .btn{justify-content:flex-start!important;padding-left:10px!important}
+/* ---- 6) 思考 / 工具 / 修改：保持一行式，字距更紧、颜色更淡 ---- */
+.trace-row{letter-spacing:-.06em!important;font-size:12.5px!important}
+</style>
 </head>
 <body>
   <!-- 可替换背景图层：整窗背景图（铺在最底层），玻璃面板只模糊这一张静态图 -->
