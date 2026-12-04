@@ -118,6 +118,125 @@ def _single_instance_lock(project_root):
         return None
 
 
+def _fed_clip(obj, limit):
+    """远程回传前截断长文本：工具结果可能几万字，别把主控的上下文撑爆。"""
+    if isinstance(obj, str):
+        return obj[:limit]
+    if isinstance(obj, dict):
+        return {k: (v[:limit] + "…(截断)" if isinstance(v, str) and len(v) > limit else v)
+                for k, v in obj.items()}
+    return obj
+
+
+class _FedHooks:
+    """设备联邦的宿主落地能力：会话落地 / 受限任务执行 / 本机状态。
+
+    联邦模块只管协议与鉴权，碰不到会话文件与模型；这三件事由这里代劳。
+    """
+
+    def __init__(self, api):
+        self.api = api
+
+    def status(self):
+        a = self.api
+        try:
+            engine = a.engine.status().get("state", "?")
+        except Exception:
+            engine = "?"
+        return {"conversations": len(a.list_conversations()),
+                "current_session": a.current_id,
+                "llm_mode": a.cfg.get("llm_mode", ""),
+                "engine": engine}
+
+    def apply_session(self, payload):
+        a = self.api
+        s = payload.get("session") or {}
+        src = (payload.get("from") or {}).get("name") or "远端设备"
+        cid = uuid.uuid4().hex[:12]   # 新 id：绝不覆盖本机已有的任何会话
+        title = ("来自 %s · %s" % (src, s.get("title") or "迁移会话"))[:80]
+        d = {"title": title, "messages": s.get("messages", []),
+             "facts": s.get("facts", []),
+             "migrated_from": payload.get("from") or {},
+             "note": payload.get("note", "")}
+        a._persist(cid, d)
+
+        mem_n = 0
+        for m in payload.get("memories") or []:
+            text = str(m.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                ok, _msg = a.memory.add(text, kind=m.get("kind", "fact"),
+                                        tags=m.get("tags"), source="federation")
+                if ok:
+                    mem_n += 1
+            except Exception:
+                pass
+
+        rem_n = 0
+        now = time.time()
+        for r in payload.get("reminders") or []:
+            at = r.get("at") or 0
+            text = str(r.get("text") or "").strip()
+            # 只搬还没到点的：过期的搬过去会立刻炸出一堆提醒
+            if not text or at <= now:
+                continue
+            msg = a.reminders.add(text, time.strftime("%Y-%m-%d %H:%M", time.localtime(at)))
+            if str(msg).startswith("已设提醒"):
+                rem_n += 1
+
+        a.current_id = cid
+        a.history.set_facts(d["facts"])
+        a._push('window.__onFedSession(%s)', {
+            "id": cid, "title": title, "from": src,
+            "messages": len(d["messages"]), "memories": mem_n, "reminders": rem_n})
+        return {"ok": True, "session_id": cid, "title": title,
+                "memories": mem_n, "reminders": rem_n}
+
+    def run_task(self, task, tools):
+        a = self.api
+        base, model, key, source = resolve_llm(a.cfg, a.engine)
+        if not base:
+            yield "error", "本机没有可用模型端点（本地引擎未运行，也没配云端接口）"
+            return
+        if source != "local-engine" and (not key or "<你的API Key>" in key):
+            yield "error", "本机未配置 API Key，无法执行委派任务"
+            return
+
+        allow = set(tools)
+        cfg = dict(a.cfg, tools=sorted(allow))
+        bus = ToolBus(cfg)
+        # 插件工具是无条件注册的、且能跑任意命令 —— 白名单必须在这里再收一次口
+        for name in list(bus.handlers):
+            if name not in allow:
+                del bus.handlers[name]
+        bus.extra_schemas = {k: v for k, v in bus.extra_schemas.items() if k in allow}
+        bus.attach_browser(a.browser.execute)
+        bus.attach_reminders(a.reminders)
+        bus._current_endpoint = (base, model, key)
+
+        loop = AgentLoop(cfg, bus, a.browser, SessionHistory())
+        system = build_system_prompt(
+            bus.enabled(), skills_dir=os.path.join(a.cfg["project_root"], "skills"))
+        msgs = [
+            {"role": "system", "content": system +
+             "\n\n你正在为另一台已配对的电脑执行委派任务。只用给你的工具，"
+             "完成后用简洁中文汇报结果与关键路径，不要寒暄。"},
+            {"role": "user", "content": task},
+        ]
+        yield "notice", "模型来源=%s，可用工具=%s" % (source, ",".join(bus.enabled()) or "无")
+        limit = int(a.cfg.get("agent_max_tool_result", 1500))
+        for kind, data in loop.run(base, model, key, msgs):
+            if kind in ("text", "thinking", "notice", "error"):
+                yield kind, data
+            elif kind == "tool_start":
+                yield "tool", data
+            elif kind == "tool_end":
+                yield "tool_result", _fed_clip(data, limit)
+            elif kind == "done":
+                yield "done", data
+
+
 class Api:
     """暴露给前端 JS 的接口（pywebview js_api）。"""
 
@@ -164,6 +283,9 @@ class Api:
             self._watch_roots.append(desktop)
         self.watcher = FileWatcher(self._watch_roots, on_change=self._on_file_change)
         self.watcher.start()
+        # 设备联邦（一台电脑管理多台电脑）：默认不监听，配置开启或 device start 才起
+        from .federation import Federation
+        self.federation = Federation(cfg, hooks=_FedHooks(self))
         # 后台补齐档案里的真实上下文窗口（老档案没有 ctx，容量只能靠猜）
         try:
             threading.Thread(target=self._backfill_profile_ctx, daemon=True).start()
@@ -174,6 +296,26 @@ class Api:
 
     def _conv_path(self, cid):
         return os.path.join(self.conv_dir, cid + ".json")
+
+    def _fed_current_session(self):
+        """打包当前会话供跨设备迁移：只带能迁的东西（正文/事实/记忆/待办提醒）。"""
+        cid = self.current_id
+        d = self._load(cid) if cid else None
+        if d is None:
+            return None
+        try:
+            mems = [{"text": m.get("text", ""), "kind": m.get("kind", "fact"),
+                     "tags": m.get("tags")} for m in self.memory.list(limit=30)]
+        except Exception:
+            mems = []
+        try:
+            with self.reminders.lock:
+                rems = [dict(i) for i in self.reminders.items if not i.get("done")]
+        except Exception:
+            rems = []
+        return {"id": cid, "title": d.get("title", "新对话"),
+                "messages": d.get("messages", []), "facts": d.get("facts", []),
+                "updated": d.get("updated", 0), "memories": mems, "reminders": rems}
 
     def new_conversation(self):
         cid = uuid.uuid4().hex[:12]
@@ -307,6 +449,48 @@ class Api:
             except Exception:
                 pass
         return list(default)
+
+    def quota_overview(self, force=False):
+        """额度总览：当前模型 + 其他已配置云端模型 + 本地引擎。
+
+        取数三档如实标注（官方接口 / 用量页 / 本机累计）。查不到剩余就标
+        「未配置额度源」，绝不拿本地计数冒充厂商余额。
+        """
+        from . import usage as _usage
+        try:
+            return _usage.all_usage(force=bool(force))
+        except Exception as e:
+            return {"providers": [], "error": "%s: %s" % (type(e).__name__, e)}
+
+    def quota_set_budget(self, provider_id, budget, unit="token"):
+        """填套餐总量 → 用「总量 − 本机已用」估算剩余。
+
+        这是没有官方余额接口时唯一能算出剩余的办法。派生行原本不在
+        providers.json 里，用户主动填总量时才落一条，不静默改用户配置。
+        """
+        from . import usage as _usage
+        pid = str(provider_id or "").strip()
+        if not pid:
+            return {"ok": False, "error": "缺少模型 id"}
+        try:
+            b = None if budget in ("", None) else float(budget)
+        except Exception:
+            return {"ok": False, "error": "套餐总量必须是数字"}
+        if b is not None and b < 0:
+            return {"ok": False, "error": "套餐总量不能为负"}
+        p = _usage.load_providers()
+        rows = p.setdefault("providers", [])
+        hit = next((x for x in rows if x.get("id") == pid), None)
+        if hit is None:
+            src = next((x for x in _usage.qdai_providers() if x["id"] == pid), None)
+            if src is None:
+                return {"ok": False, "error": "没有这个模型：%s" % pid}
+            hit = {k: v for k, v in src.items() if k != "masked_key"}
+            rows.append(hit)
+        hit["budget"] = b
+        hit["unit"] = unit if unit in ("token", "Ktoken") else "token"
+        _usage.save_providers(p)
+        return {"ok": True, "budget": b}
 
     def save_settings(self, updates):
         allowed = {k: str(v) for k, v in (updates or {}).items()
@@ -1128,6 +1312,19 @@ class Api:
         self.engine.stop()
         return {"ok": True, "status": self.engine.status()}
 
+    def _engine_cleanup(self):
+        """Agent 退出时收掉**自己启动的**引擎。
+
+        只停自启的：复用的外部引擎（上次残留 / 用户手工起的）不属于本进程，
+        贸然停掉会打断用户自己的用法。残留的引擎下次启动会被自动复用。
+        """
+        try:
+            eng = getattr(self, "engine", None)
+            if eng is not None and getattr(eng, "owns_process", False):
+                eng.stop()
+        except Exception:
+            pass
+
     def model_list(self):
         return self.mgr.summary()
 
@@ -1577,14 +1774,14 @@ class Api:
         return {"ok": True, "title": title, "content": "\n".join(lines)}
 
 
-def _start_servers(cfg, bus, browser, history):
+def _start_servers(cfg, bus, browser, history, engine=None):
     """三端口引擎后台常驻（独立事件循环线程）。
 
     Windows 注意：asyncio 默认的 IocpProactor 不支持跨线程唤醒，
     事件循环跑在后台线程时客户端连接会挂住（readline 永不返回）。
     这里显式改用 SelectorEventLoop，Windows/Linux 行为一致。
     """
-    ctx = Context(cfg, bus, browser, history)
+    ctx = Context(cfg, bus, browser, history, engine=engine)
 
     def _run():
         loop = _new_loop()
@@ -1958,7 +2155,8 @@ def main():
     bus.attach_ctx(lambda op, args: api._ctx_handler(op, args))
     bus.attach_spawn(api._spawn_runner)
     bus.attach_reminders(api.reminders)
-    _start_servers(cfg, bus, browser, history)
+    bus.attach_federation(api.federation, api._fed_current_session)
+    _start_servers(cfg, bus, browser, history, engine=api.engine)
 
     # 知识库：首次启动（或索引超 24h）后台扫描全机常用目录，建好供 kb 工具检索
     if api.kb.ensure_index_async():
@@ -1987,6 +2185,13 @@ def main():
         except Exception as e:
             print("[pc_bridge] 自启失败: %s" % e)
 
+    # 配置开启则随应用自启：设备联邦（默认关；开了也只暴露 6803 鉴权通道，不碰 6801）
+    if cfg.get("federation_enabled"):
+        ok_fed, msg_fed = api.federation.start()
+        print("[设备联邦] " + (msg_fed if ok_fed else "启动失败：" + msg_fed))
+        if ok_fed:
+            atexit.register(api.federation.stop)
+
     # 配置开启则随应用自启：本地推理引擎（内置模型）
     if cfg.get("local_engine_autostart") and cfg.get("local_engine_binary"):
         res_auto = api.engine_start()
@@ -1994,6 +2199,8 @@ def main():
         msg_auto = res_auto.get("msg", "")
         print("[本地引擎] " + ("就绪 %s" % api.engine.endpoint() if ok_auto
                                else "启动失败：" + msg_auto))
+        # Agent 退出时收掉自己拉起的引擎（复用的外部引擎不动）
+        atexit.register(api._engine_cleanup)
 
     # 主窗口 UI：直接加载本地 index.html（file://）
     # 说明：pywebview 6.2.1 的 create_window 不暴露 on_closing 参数；

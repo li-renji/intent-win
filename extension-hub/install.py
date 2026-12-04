@@ -50,9 +50,11 @@ def find_root(explicit=None):
     if explicit:
         p = os.path.abspath(explicit)
         return p if os.path.isdir(os.path.join(p, "agent")) else None
-    for cand in (r"D:\intent-win", r"D:\INTENT-win", r"C:\intent-win"):
-        if os.path.isdir(os.path.join(cand, "agent")):
-            return cand
+    # 优先按脚本自身位置推导：U 盘换盘符、换机器都能跟上
+    here_root = os.path.abspath(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".."))
+    if os.path.isdir(os.path.join(here_root, "agent")):
+        return here_root
     cur = os.path.abspath(os.getcwd())
     while True:
         if (os.path.isdir(os.path.join(cur, "agent"))

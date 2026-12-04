@@ -3,6 +3,127 @@
 <head>
 <meta charset="UTF-8">
 <title>intent</title>
+
+<style id="glassFix">
+/* ===== 修复：关闭玻璃 / 透明效果后残留的「高光反光」=====
+   真实来源不止 inset 高光，共三层（前两版都只处理了第一层）：
+   ① --g-edge / --g-edge-bottom / --g-edge-soft 玻璃亮边令牌；
+   ② 深色主题的 --border 本身就是 rgba(255,255,255,.07) 白色半透明线
+      ——把它当作"回落边框"等于把 88% 白高光换成 7% 白高光；
+   ③ --sh-1/--sh-2/--sh-3 阴影令牌首层是 0 0 0 1px rgba(255,255,255,.05~.07)
+      白亮环，被快捷任务胶囊 / 额度 / 导出 / 卡片 / 输入框等大量组件使用，
+      完全不跟玻璃开关联动（且这些元素压根没有 ::before/::after）。
+   故：玻璃关闭时把亮边令牌透明化、摘掉阴影白环、边框改中性暗线；
+   玻璃开启时一层都不生效，原质感零改动。
+   贴边融合（data-dock=on）时的面板边界由 rdStyle 处理，两层不重叠。 */
+html[data-glass="off"]{
+  --g-edge:transparent !important;
+  --g-edge-bottom:transparent !important;
+  --g-edge-soft:transparent !important;
+  --g-white:none !important;
+  --g-brand:none !important;
+}
+/* 只作用于深色系（默认无 data-theme 属性也算深色）；浅色主题的边框/阴影
+   本就是深色系，不存在白高光，保持原样不动。 */
+html[data-glass="off"]:not([data-theme="light"]){
+  --border:rgba(0,0,0,.38) !important;
+  --sh-1:0 1px 2px rgba(0,0,0,.18), 0 4px 10px rgba(0,0,0,.16) !important;
+  --sh-2:0 2px 5px rgba(0,0,0,.18), 0 8px 20px rgba(0,0,0,.20), 0 18px 40px rgba(0,0,0,.18) !important;
+  --sh-3:0 2px 6px rgba(0,0,0,.20), 0 12px 28px rgba(0,0,0,.24), 0 32px 64px rgba(0,0,0,.26) !important;
+}
+/* 三块面板：白色亮边与 inset 高光全清；分离态只留中性暗投影（层次感） */
+html[data-glass="off"] .side,
+html[data-glass="off"] .main{
+  border-color:transparent !important;
+  box-shadow:0 10px 30px rgba(0,0,0,.22) !important;
+}
+html[data-glass="off"] .topbar{
+  border-bottom-color:transparent !important;
+  box-shadow:none !important;
+}
+/* 区域玻璃单独关闭时同样清干净（不依赖主开关） */
+html[data-side-glass="off"] .side{
+  border-color:transparent !important;
+  box-shadow:0 10px 30px rgba(0,0,0,.22) !important;
+}
+html[data-main-glass="off"] .main{border-color:transparent !important}
+/* 关主玻璃时软件只把区域开关置灰（syncRegionEnabled），并未真关区域模糊，
+   工作栏/主区仍带 blur(12px) → 纯色实底上仍有「透明效果」痕迹，一并清掉。 */
+html[data-glass="off"] .side,
+html[data-glass="off"] .main{
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+}
+/* 关玻璃 = 实底：面板自身不允许带 alpha 透出背景图 / 桌面。
+   JS 侧已把 --side-op/--main-op 锁成 1，这里再兜一层：即使桥未就绪、
+   JS 没跑到，切主题也绝不会冒出半透明「玻璃残留」。颜色走主题令牌，
+   深浅主题自动跟随。 */
+html[data-glass="off"] .side{background-color:rgb(var(--side-rgb)) !important}
+html[data-glass="off"] .main{background-color:rgb(var(--main-rgb)) !important}
+/* 分区 / 标签 / 侧栏分组 / IDE 面板：去掉白色细线 */
+html[data-glass="off"] .side-foot,
+html[data-glass="off"] .side-tools,
+html[data-glass="off"] .panel-tag,
+html[data-glass="off"] .grp-label,
+html[data-glass="off"] .ide-panel,
+html[data-glass="off"] .ide-head,
+html[data-glass="off"] .ide-tree,
+html[data-glass="off"] .ide-tab{border-color:transparent !important}
+</style>
+<style id="rdStyle">
+/* ============================================================
+   「吸附」= 纯布局形态开关，不参与任何配色 / 主题 / 玻璃 / 材质。
+   - 颜色、主题、玻璃、渐变、背景图一律由设置里的「个性化」决定，
+     本层一个颜色令牌都不覆盖；换主题时开 / 关两态一起跟着变。
+   - 开：左右面板贴边融合成一个整体（0 留白 / 0 缝 / 0 圆角 / 去浮窗投影）
+   - 关：本层零生效 = 当前真实软件 1:1（12px 留白 / 12px 缝 / 18px 圆角）
+   状态挂在 <html data-dock="on|off">，首帧即应用，无闪烁。
+   开关位置：设置 → 个性化 → 窗口布局 → 面板吸附
+
+   ★ 内容恒定（重要）：工作栏 / 对话窗口 里的命名标签、工具组、分组标签
+     都是界面「内容」，不是布局形态的一部分。曾经用 .rd-only 在关态
+     display:none 隐藏它们，导致「不贴边就少内容」。现彻底废除该隐藏：
+     本层不允许出现任何 display / visibility / opacity 的状态差异，
+     两态共用同一份内容样式，吸附只改几何。
+   ============================================================ */
+
+/* ---------- 开态：只改几何，不覆盖任何颜色令牌 ---------- */
+:root[data-dock="on"] body{padding:0 !important;gap:0 !important}
+:root[data-dock="on"] .side,
+:root[data-dock="on"] .main,
+:root[data-dock="on"] .topbar{border-radius:0 !important}
+/* 贴边后不再画浮窗投影（不引入新颜色，只移除分离感） */
+:root[data-dock="on"] .side{box-shadow:none !important}
+/* 贴边融合后两块面板已是一个整体，不应再各画一圈亮边 / 顶栏高光。
+   只移除「边界线」，不引入任何新配色，也不改变主题或玻璃质感本身。 */
+:root[data-dock="on"] .side,
+:root[data-dock="on"] .main,
+:root[data-dock="on"] .topbar{border-color:transparent !important}
+:root[data-dock="on"] .topbar{box-shadow:none !important}
+
+/* ---------- 命名 / 分组：两态共用同一份，颜色全部走「个性化」令牌 ----------
+   注意这里刻意不带 :root[data-dock="on"] 前缀：贴边与不贴边看到的是
+   同一批元素、同一套字号 / 间距 / 边框，只有最外层几何不同。 */
+.panel-tag{
+  display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:600;
+  letter-spacing:.04em;color:var(--ter);padding:3px 9px;
+  border:1px solid var(--g-edge-soft);border-radius:999px;margin-left:8px
+}
+.side-head .panel-tag{margin-left:auto}
+.grp-label{
+  font-size:10.5px;font-weight:600;letter-spacing:.08em;color:var(--ter);
+  text-transform:uppercase;padding:10px 12px 4px
+}
+.side-foot{display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid var(--g-edge-soft)}
+</style>
+<style id="bootFix">
+/* 启动防闪：首屏静态占位（工作台按钮显隐 / 标题 / 额度 / 模型名 / 欢迎语）
+   与 boot() 异步填充后的最终态不一致，肉眼就是「先冒出半成品，又变回成品」。
+   启动期间只把两块面板设为不可见：visibility 不改变布局，移除时零重排；
+   boot() 收尾一次性显示完整界面。不引入任何颜色、动画或额外元素。 */
+html[data-booting="1"] .side,
+html[data-booting="1"] .main{visibility:hidden !important}
+</style>
 <style>
   :root{
     --side-w:236px;
@@ -98,7 +219,7 @@
     --main-glass:rgba(13,16,22,.52);
     /* ===== 区域独立控制：任务栏(side) / 聊天区(main) =====
        底色 RGB 与浓度分离，浓度由 JS 按用户设置写入 --side-op / --main-op。 */
-    --side-rgb:18,22,31;      /* 任务栏底色 */
+    --side-rgb:11,14,19;      /* 工作栏底色 = 对话窗口(13,16,22) × .85 → 恒深 15 度 */
     --side-op:.85;            /* 任务栏浓度（JS 接管，用户未设置时按主题默认） */
     --side-op-def:.85;        /* 本主题默认浓度（用户未覆盖时用，切换主题自动跟随） */
     --main-rgb:13,16,22;      /* 聊天区底色 */
@@ -172,7 +293,7 @@
     --g-tint:rgba(255,255,255,.72);   /* 浅色玻璃：磨砂白实底，避免太透导致文字发虚看不清 */
     --main-scrim:linear-gradient(180deg, rgba(255,255,255,.55) 0%, rgba(238,241,246,.80) 100%);
     --main-glass:rgba(255,255,255,.55);
-    --side-rgb:255,255,255;   /* 任务栏底色（浅色主题同样是磨砂白，但浓度独立可调） */
+    --side-rgb:217,217,217;   /* 工作栏底色 = 对话窗口白(255) × .85 → 浅色下同样恒深 15 度 */
     --side-op:.92;
     --side-op-def:.92;        /* 浅色主题默认浓度（比深色更实，亮背景压住文字更好读） */
     --main-rgb:255,255,255;
@@ -416,12 +537,10 @@
   .empty h2{font-size:25px;color:var(--txt);font-weight:700;letter-spacing:.6px}
   .empty p{font-size:13px;color:var(--sub)}
   .empty-sub{color:var(--ter)!important;margin-top:4px}
-  .msg{display:flex;flex-wrap:wrap;margin-bottom:20px;gap:13px;align-items:flex-start}
-  .msg .avatar{width:36px;height:36px;border-radius:11px;flex-shrink:0;display:flex;
-               align-items:center;justify-content:center;font-size:14px;font-weight:600;color:#fff}
+  /* 用户 / Agent 头像已彻底移除：不留 DOM、不留边框、不留 49px 占位缩进。
+     气泡直接贴内容区左缘（用户消息靠右），点赞行与气泡左缘对齐。 */
+  .msg{display:flex;flex-wrap:wrap;margin-bottom:20px;gap:4px;align-items:flex-start}
   .msg.me{flex-direction:row-reverse}
-  .msg.me .avatar{background:var(--me-grad);color:#0a0c10;box-shadow:0 4px 14px rgba(124,131,255,.4)}
-  .msg.ai .avatar{background:linear-gradient(160deg,#222a38,#161b25);border:1px solid var(--border-strong);color:var(--sub)}
   .bubble{max-width:74%;padding:12px 16px;border-radius:15px;font-size:14px;line-height:1.75;
           white-space:pre-wrap;word-break:break-word;box-shadow:var(--shadow-sm)}
   .msg.me .bubble{background:var(--me-grad);color:#08111a;border-top-right-radius:5px;font-weight:500}
@@ -900,32 +1019,43 @@
   html.side-snap .side{transition:width .4s var(--ease-spring)}
 
   /* ---------- 圆点 → 胶囊 → 信息卡 ---------- */
-  .dotpill{position:relative;display:flex;flex-direction:column;align-items:center;flex:0 0 auto}
-  .dp-core{position:relative;display:flex;align-items:center;justify-content:center;
-    height:34px;width:34px;padding:0;border:0;border-radius:var(--r-pill);
+  /* 左对齐 + 只向右展开：容器 align-items:flex-start，核心 justify-content:flex-start
+     且固定左内边距 = (34 - 15)/2 = 9.5px，于是图标在圆球里仍居中，
+     宽度 34→170 时左缘钉死不动，右侧单向长出胶囊。 */
+  /* 胶囊「在工作区里面」：宽度不写死，取 .side-quick 的可用内容宽度，
+     工作栏被拖窄 / 贴边形态变化时，胶囊与下方信息卡一起跟着缩短，
+     始终不越过工作栏右边界，也不再是浮在内容之上的固定宽度浮层。 */
+  .dotpill{position:relative;display:flex;flex-direction:column;align-items:flex-start;
+    width:100%;max-width:100%;min-width:0;flex:0 0 auto}
+  .dp-core{position:relative;display:flex;align-items:center;justify-content:flex-start;
+    height:34px;width:34px;max-width:100%;padding:0 9.5px;border:0;border-radius:var(--r-pill);
     background:var(--me-grad);color:var(--me-txt);cursor:pointer;overflow:hidden;
-    box-shadow:var(--sh-2);transform-origin:center center;
+    box-shadow:var(--sh-2);transform-origin:left center;
     transition:width .44s var(--ease-spring),box-shadow .3s var(--ease-out)}
-  .dotpill.open .dp-core{width:170px}
-  /* 原点不动：宽度从中心向两侧拉开，靠 justify-content:center + 居中容器实现 */
+  .dotpill.open .dp-core{width:100%}
+  /* 左缘不动：胶囊宽度单向向右生长，不向两侧撑开 */
   .dp-ic{width:15px;height:15px;flex:0 0 15px;
     opacity:0;transform:scale(.35);
     transition:opacity .2s var(--ease-out) .05s,transform .36s var(--ease-spring) .05s}
   .dotpill.open .dp-ic{opacity:1;transform:scale(1)}
   .dp-t{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;
+    text-overflow:ellipsis;min-width:0;flex:1 1 auto;
     max-width:0;opacity:0;margin-left:0;
     transition:max-width .44s var(--ease-spring) .14s,
                margin-left .44s var(--ease-spring) .14s,
                opacity .22s var(--ease-out) .3s}
-  .dotpill.open .dp-t{max-width:112px;opacity:1;margin-left:7px}
+  .dotpill.open .dp-t{max-width:none;opacity:1;margin-left:7px}
   /* 胶囊向下展开为卡片：保留原图标与标题，逐步露出详情与按钮 */
-  .dp-card{position:absolute;top:calc(100% + 10px);left:50%;width:250px;
+  /* 卡片同样从圆球左缘起、只向右展开，避免胶囊右展时卡片反向溢出到窗口左外侧 */
+  .dp-card{position:absolute;top:calc(100% + 10px);left:0;
+    width:min(250px,100%);max-width:100%;min-width:0;
+    max-height:min(320px,60vh);overflow-y:auto;
     padding:var(--p-md);border-radius:var(--r-xl);background:var(--bg-panel);
     box-shadow:var(--sh-3);z-index:60;
-    opacity:0;pointer-events:none;transform:translate(-50%,-8px) scale(.94);
-    transform-origin:50% 0;
+    opacity:0;pointer-events:none;transform:translate(0,-8px) scale(.94);
+    transform-origin:0 0;
     transition:opacity .2s var(--ease-out),transform .4s var(--ease-spring)}
-  .dotpill.card-open .dp-card{opacity:1;pointer-events:auto;transform:translate(-50%,0) scale(1)}
+  .dotpill.card-open .dp-card{opacity:1;pointer-events:auto;transform:translate(0,0) scale(1)}
   /* 卡内元素错峰露出，避免内容突然跳出 */
   .dp-card>*{opacity:0;transform:translateY(7px);
     transition:opacity .26s var(--ease-out),transform .3s var(--ease-out)}
@@ -935,10 +1065,13 @@
   .dotpill.card-open .dp-card>*:nth-child(3){transition-delay:.23s}
   .dotpill.card-open .dp-card>*:nth-child(4){transition-delay:.31s}
   .dp-ct{font-size:12px;font-weight:700;margin-bottom:6px}
-  .dp-cd{font-size:11.5px;color:var(--sub);line-height:1.6;margin-bottom:12px}
-  .dp-ca{display:flex;gap:var(--gap-in)}
-  .dp-ca button{flex:1;height:30px;padding:0 10px;border:0;border-radius:var(--r-xs);
-    cursor:pointer;
+  /* 描述同样是「有字的面板」：固定单行省略，
+     绝不随容器变窄被挤成多行短句（视觉上像竖排）。全文放在 title 里。 */
+  .dp-cd{font-size:11.5px;color:var(--sub);line-height:1.6;margin-bottom:12px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .dp-ca{display:flex;flex-wrap:wrap;gap:var(--gap-in)}
+  .dp-ca button{flex:1 1 84px;min-width:0;height:30px;padding:0 8px;border:0;border-radius:var(--r-xs);
+    cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
     font-size:12px;font-weight:600;background:var(--hover-3);color:var(--txt);
     transition:transform .2s var(--ease-spring),background .18s var(--ease-out)}
   .dp-ca button:hover{background:var(--hover-3);transform:translateY(-1px)}
@@ -982,11 +1115,55 @@
     box-shadow:var(--sh-1)}
   .tb-act:hover{color:var(--txt);background:var(--hover-3);box-shadow:var(--sh-2)}
 
+  /* ---------- 模型额度 ---------- */
+  .quota-pill{max-width:260px;min-width:0}
+  .quota-pill #quotaPillTxt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qp-dot{width:7px;height:7px;border-radius:50%;background:var(--ter);flex-shrink:0;transition:.2s}
+  .qp-dot.ok{background:var(--ok);box-shadow:0 0 7px rgba(52,211,153,.6)}
+  .qp-dot.warn{background:var(--warn)}
+  .qp-dot.bad{background:var(--bad)}
+  .q-row{background:var(--bg-input);border:1px solid var(--border);border-radius:11px;
+         padding:10px 12px;margin-bottom:8px}
+  .q-row.active{border-color:rgba(124,131,255,.45)}
+  .q-head{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--txt)}
+  .q-name{font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .q-tag{font-size:10.5px;padding:2px 7px;border-radius:99px;background:var(--hover-2);
+         color:var(--sub);flex-shrink:0}
+  .q-tag.on{background:rgba(52,211,153,.16);color:var(--ok)}
+  .q-meta{font-size:11.5px;color:var(--ter);margin-top:4px;word-break:break-all;line-height:1.6}
+  .q-num{display:flex;gap:16px;margin-top:7px;font-size:12px;flex-wrap:wrap}
+  .q-num b{font-family:"JetBrains Mono",Consolas,monospace;font-size:13px;color:var(--txt);font-weight:600}
+  .q-num .lab{color:var(--sub);font-size:11px}
+  /* 官方积分池额度（跟随主题变量，不写死颜色） */
+  .qc-box{background:var(--bg-input);border:1px solid var(--border);border-radius:12px;
+          padding:12px 14px;margin:10px 0 14px}
+  .qc-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .qc-title{font-size:13px;font-weight:600;color:var(--txt);flex:1;min-width:0}
+  .qc-state{font-size:11px;padding:2px 8px;border-radius:99px;
+            background:rgba(52,211,153,.16);color:var(--ok);flex-shrink:0}
+  .qc-state.off{background:var(--hover-2);color:var(--sub)}
+  .qc-btn{font-size:11.5px;padding:5px 12px;border-radius:8px;cursor:pointer;
+          border:1px solid var(--border);background:var(--hover-2);color:var(--txt)}
+  .qc-btn:hover{border-color:rgba(124,131,255,.6)}
+  .qc-big{display:flex;align-items:baseline;gap:8px;margin:10px 0 2px}
+  .qc-big b{font-family:"JetBrains Mono",Consolas,monospace;font-size:26px;
+            color:var(--txt);font-weight:600;line-height:1.2}
+  .qc-big span{font-size:12px;color:var(--sub)}
+  .qc-bar{height:6px;border-radius:99px;background:var(--hover-2);overflow:hidden;margin:9px 0 5px}
+  .qc-bar i{display:block;height:100%;border-radius:99px;
+            background:linear-gradient(90deg,#5b8cff,#8f7bff)}
+  .qc-grid{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--ter);
+           margin-top:6px;line-height:1.7}
+  .qc-grid b{color:var(--txt);font-family:"JetBrains Mono",Consolas,monospace}
+  .qc-pool{margin-top:10px;padding-top:9px;border-top:1px solid var(--border);
+           font-size:11.5px;color:var(--ter);line-height:1.7}
+  .qc-pool b{color:var(--txt)}
+  .qc-note{font-size:11.5px;color:var(--ter);margin-top:8px;line-height:1.7}
   /* ---------- 点赞：欢快 Q 弹 ---------- */
-  /* 点赞行：独占一行（flex-basis 100% 强制换行），
-     左内边距 = 头像 36 + 间距 13 = 49，与气泡左缘严格对齐 */
+  /* 点赞行：独占一行（flex-basis 100% 强制换行）。
+     头像删除后不再有 49px 占位缩进，直接对齐气泡左缘。 */
   .msg-acts{flex:0 0 100%;display:flex;gap:var(--gap-in);
-    padding-left:49px;padding-right:var(--row-px);margin-top:2px;opacity:0;
+    padding-left:0;padding-right:var(--row-px);margin-top:2px;opacity:0;
     transition:opacity .24s var(--ease-out)}
   .msg:hover .msg-acts{opacity:1}
   .act-like{position:relative;width:26px;height:26px;flex:0 0 26px;border:0;padding:0;
@@ -1021,6 +1198,11 @@
   /* 图标统一槽位：不论图标本身多大，都占同一宽度，
      于是「标题 / 导航 / 页脚」的文字左缘严格落在同一条竖线上 */
   .logo{padding:4px var(--row-px) var(--row-py)}
+  /* 快捷任务圆球：与 intent 的 "I" 左缘严格对齐。
+     I 左缘 = .side-head 的 padding-left(6px) + .logo 的 padding-left(--row-px:12px)；
+     .side-quick 是 .side 的直接子元素，补回同样的 18px，圆球左缘就落在同一条竖线上。 */
+  .side-quick{flex:0 0 auto;display:flex;align-items:flex-start;min-width:0;
+    padding:0 var(--row-px) 8px calc(6px + var(--row-px));margin-top:-4px}
   .side .btn{padding:8px var(--row-px)}
   /* 任务栏会话项：上下用 --row-py-conv（比导航更紧），左侧仍与导航文字对齐 */
   .conv{padding:var(--row-py-conv) var(--row-px) var(--row-py-conv)
@@ -1030,9 +1212,18 @@
   .side .btn svg{width:var(--ic-slot);height:var(--ic-slot);flex:0 0 var(--ic-slot)}
   .side .btn,.logo{gap:var(--ic-gap)}
   /* 页脚：组内紧靠（8），与上一组拉开（22）—— 组间距必须大于组内间距 */
-  .side-foot{padding-top:var(--gap-out);padding-bottom:var(--p-xs);
-    display:flex;flex-direction:column;gap:var(--gap-in)}
-  .side-foot .btn{margin-bottom:0}
+  .side-foot{padding-top:10px;padding-bottom:var(--p-xs);
+    display:flex;flex-direction:column;gap:2px}
+  /* 页脚导航紧凑化：去外框、缩小、收紧。只作用于侧栏页脚，别处的 .btn 不受影响。
+     左内边距对齐上方会话项（.conv 也是 10px），保持同一条视觉基准线。 */
+  .side-foot .btn{margin-bottom:0;border-color:transparent;background:transparent;
+    padding:5px 10px 5px 18px;font-size:11.5px;gap:var(--ic-gap);border-radius:var(--r-sm)}
+  /* 图标缩到 14px，左内边距补到 18px：18+14+10=42，与 .conv / .side .btn 的文字左缘
+     （--row-px + --ic-slot + --ic-gap）对齐。flex-basis 必须一起改，否则上面
+     .side .btn svg 的 flex:0 0 20px 会把图标宽度锁回 20px，width 写了也不生效。 */
+  .side-foot .btn svg{width:14px;height:14px;flex:0 0 14px;opacity:.78}
+  .side-foot .btn:hover{border-color:transparent;background:var(--hover-2);color:var(--txt)}
+  .side-foot .btn:hover svg{opacity:1}
 </style>
 <script>
   /* 在首帧前应用主题，避免浅色模式闪烁 */
@@ -1040,6 +1231,19 @@
     var t = 'dark';
     try { t = localStorage.getItem('qd-theme') || 'dark'; } catch(e){}
     document.documentElement.setAttribute('data-theme', t);
+    /* 首帧应用「面板吸附」状态：on=贴边融合，off=原版分离卡片；默认 on。仅影响几何 */
+    var _dock = 'on';
+    try { _dock = localStorage.getItem('qd-dock') || 'on'; } catch(e){}
+    if (_dock !== 'on' && _dock !== 'off') _dock = 'on';
+    document.documentElement.setAttribute('data-dock', _dock);
+    /* 启动防闪：首屏静态占位（工作台按钮显隐、标题、额度/模型名、欢迎语）与
+       boot() 异步填充后的最终态不一致，肉眼会看到「先冒出半成品 → 又变回成品」。
+       先在 <html> 打标记让两块面板不可见，boot() 收尾一次性显示完整界面。
+       visibility 不触发布局，移除时零重排；5s 兜底防桥未就绪导致永久空白。 */
+    document.documentElement.setAttribute('data-booting', '1');
+    setTimeout(function(){
+      try { document.documentElement.removeAttribute('data-booting'); } catch(e){}
+    }, 5000);
   })();
   /* 全局错误可视化：任何运行时报错都红字显示在界面上，避免“白屏/不加载”却找不到原因 */
   (function(){
@@ -1063,6 +1267,362 @@
     });
   })();
 </script>
+<style id="dockCollapse">
+/* ============================================================
+   工作栏收缩 —— 仅「贴边吸附」形态允许
+   - 全部规则都带 :root[data-dock="on"][data-side-mini="1"] 双条件。
+     非贴边形态下，即使有人强行写入 data-side-mini，本层零生效：
+     宽度 / 内容 / 可见性 / 交互全部保持原样 —— 这是「非吸附不能收缩」的硬保证。
+   - 收缩后左侧只留 48px 窄条（› 还原箭头）；点窄条、双击头部、拖宽都能还原。
+   - 不携带任何配色，颜色一律走「个性化」令牌，与吸附层一样不参与主题。
+   ============================================================ */
+:root[data-dock="on"]{--side-mini-w:48px}
+:root[data-dock="on"][data-side-mini="1"] .side{
+  width:var(--side-mini-w) !important;
+  padding-left:0;padding-right:0;overflow:hidden;
+  transition:width .4s var(--ease-spring)
+}
+:root[data-dock="on"][data-side-mini="1"] .side > :not(.side-grip){
+  opacity:0 !important;pointer-events:none !important
+}
+:root[data-dock="on"][data-side-mini="1"] .side::after{
+  content:'›';position:absolute;top:50%;left:0;right:0;
+  transform:translateY(-50%);text-align:center;
+  font-size:24px;line-height:1;color:var(--sub);
+  cursor:pointer;pointer-events:auto;z-index:40
+}
+:root[data-dock="on"][data-side-mini="1"] .side-grip{cursor:pointer}
+</style>
+<style id="typeLock">
+/* ==================================================================
+   类型锁定：有字的 UI 面板，字号与形态是设计常量，不随尺寸变化
+   ------------------------------------------------------------------
+   真实渲染诊断（headless Edge，4 档窗口宽 + 4 档工作栏宽）：
+     · 字号本来就是固定 px，dpr / visualViewport.scale 恒为 1，
+       代码里没有 @media / vw 字体 / zoom —— 字并没有「缩放」。
+     · 真正变形的是容器被压缩后的排布：
+       「工作栏」标签 54x24 → 44x40（一行被挤成两行）；
+       卡片按钮 flex-wrap 把横排折成竖排；
+       addr-bar 被 56vw + flex 从 560px 压到 247px，文字被裁。
+   原则：标签 / 按钮 / 徽标等 UI 面板 = 固定字号 + 单行 + 固定横排，
+        尺寸由文字内容决定；空间不足统一走省略号 / 滚动 / 收纳，
+        绝不换行、绝不竖排、绝不缩放。正文消息气泡不在此列（属内容排版）。
+   本块不含任何颜色字面量，配色继续跟随「个性化」令牌。
+   ================================================================== */
+
+/* 1. 标签 / 徽标：单行，尺寸由文字定，绝不被压成两行 */
+.panel-tag,.grp-label,.comp-chip,.q-tag,.tier-badge{
+  white-space:nowrap;flex:0 0 auto;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis
+}
+/* side-head 里允许标签收缩省略，但仍保持单行 */
+.side-head .panel-tag{flex:0 1 auto;min-width:0}
+
+/* 2. 侧栏功能按钮：单行省略，图标不被压缩 */
+.side .btn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side .btn svg{flex-shrink:0}
+
+/* 3. 胶囊文字：单行省略，展开 / 收起只改宽度，不改文字形态 */
+.dp-t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* 4. 卡片按钮：恒横排 —— 窄栏时由省略号处理，绝不折成竖排 */
+.dp-ca{flex-wrap:nowrap}
+.dp-ca button{flex:1 1 0;min-width:0}
+
+/* 5. 顶栏输入控件：宽度随窗口自适应是输入框的正常行为，
+      但其中的字必须保持单行，不折行、不变字号、不变形态 */
+.addr-bar input,.addr-bar .addr-go,.tb-edit{white-space:nowrap;text-overflow:ellipsis}
+.addr-bar .addr-go{flex-shrink:0}
+</style>
+<style id="flexLock">
+/* ==================================================================
+   flexLock：带字面板不可被压缩成方块（窗口缩小 / 工作栏拖窄都适用）
+   ------------------------------------------------------------------
+   实测根因（756px 窗口，真实文件）：
+     .tb-left{flex:0 1 auto;min-width:0} 可被无限压缩，
+     .addr-bar 的 min-width:auto 死守 259px + .tb-right 214px 不收缩，
+     → .tb-left 只剩 25~52px，.panel-tag 里「对话窗口」被压成
+       31.45x72 / 5 行竖排字块，.tb-title 被压到 24x8 直接消失。
+   typeLock 只加了 nowrap，结果把「竖排方块」变成「一个字的省略号」，
+   仍然不是用户要的「本来横着的字保持横着、完整」。
+   规则：标签 / 标题 / 额度 / 导出 = 文字内容定宽、不可压成方块；
+        唯一可弹性收缩的是地址栏输入区（输入框的正常行为）。
+   ================================================================== */
+
+/* 1. 左组：整体不可压缩，宽度由内容决定（否则容器被压窄后子元素会溢出
+      盖到地址栏上）。标签硬锁内容宽，长标题仍可省略。 */
+.tb-left{flex:0 0 auto;min-width:0}
+.tb-left .panel-tag{flex:0 0 auto}
+/* 标题至少留 72px（约 3~4 个汉字），不会被压成只剩一个字的小方块；
+   空间继续不足时由地址栏让位，而不是压缩文字。 */
+.tb-title{flex:0 1 auto;min-width:72px;white-space:nowrap;
+          overflow:hidden;text-overflow:ellipsis}
+
+/* 2. 右组额度 / 导出：完整横排，不参与压缩 */
+.tb-right{flex:0 0 auto}
+
+/* 3. 地址栏改为唯一弹性项：去掉 min(560px,56vw) 固定宽与 min-width:auto
+      下限后，窄窗口由它吸收空间，而不是把左侧文字压成方块 */
+.tb-center{min-width:0}
+.addr-bar{width:auto;max-width:560px;flex:1 1 auto;min-width:0;overflow:hidden}
+.addr-bar input{min-width:0}
+
+/* 4. 工作栏头部：logo 与「工作栏」标签都不被拖窄挤压 */
+.logo{flex:0 0 auto;white-space:nowrap}
+.side-head .panel-tag{flex:0 0 auto}
+
+/* 5. 窄窗口只收紧容器留白与间距，绝不动字号与排布 */
+.topbar{gap:10px}
+@media (max-width:900px){
+  .topbar{gap:8px;padding-left:12px;padding-right:12px}
+  .side-head{gap:8px}
+}
+/* 极窄（低于宿主最小窗口 820px，仅压力场景）：地址栏已缩到不足一行，
+   收纳它而不是让文字互相压盖。>=756px 不受影响，地址栏仍在。 */
+@media (max-width:720px){
+  .tb-center{display:none}
+}
+</style>
+<style id="uxRevamp">
+/* ===== 思考 / 工具调用：一行式带框条目 + 悬停预览 + 点击展开窗口 =====
+   整块可回滚：删除 <style id="uxRevamp"> 与末尾 <script id="uxRevampJs"> 即可。 */
+.trace-row{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:8px 12px;
+  max-width:78%;background:var(--bg-panel);border:1px solid var(--border);border-radius:12px;
+  font-size:12px;color:var(--sub);cursor:pointer;box-shadow:var(--shadow-sm);
+  letter-spacing:-.02em;transition:border-color .15s,background .15s;user-select:none}
+.trace-row:hover{border-color:var(--me1);background:var(--hover-1)}
+.tr-ico{font-size:13px;flex-shrink:0}
+.tr-sum{font-weight:600;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tr-meta{color:var(--ter);font-size:11px;flex-shrink:0}
+.tr-state{margin-left:auto;font-size:11px;flex-shrink:0;color:var(--ter)}
+.tr-state.run{color:var(--me2)} .tr-state.ok{color:var(--ok)} .tr-state.err{color:var(--danger)}
+.tr-caret{color:var(--ter);font-size:12px;flex-shrink:0}
+/* 悬停浮层（不点击） */
+#traceTip{position:fixed;z-index:9000;max-width:min(480px,80vw);max-height:340px;overflow:auto;
+  background:var(--modal-bg);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--sh-3);
+  padding:10px 12px;display:none;pointer-events:none;letter-spacing:-.03em;line-height:1.5}
+#traceTip.show{display:block}
+.td-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--me2);
+  font-weight:700;margin:7px 0 3px}
+.td-label:first-child{margin-top:0}
+.td-text{font-size:12px;color:var(--sub);white-space:pre-wrap;word-break:break-word;margin:0}
+.td-pre{font-family:"JetBrains Mono",Consolas,monospace;font-size:11.5px;color:var(--sub);
+  white-space:pre-wrap;word-break:break-word;background:var(--bg-input);border:1px solid var(--border);
+  border-radius:8px;padding:7px 9px;max-height:170px;overflow:auto;margin:0}
+/* 点击展开窗口 */
+#traceModal{position:fixed;inset:0;z-index:9100;background:rgba(0,0,0,.5);
+  display:none;align-items:center;justify-content:center;padding:20px}
+#traceModal.show{display:flex}
+.tm-card{width:min(720px,94vw);max-height:84vh;display:flex;flex-direction:column;
+  background:var(--modal-bg);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:1px solid var(--border-strong);border-radius:16px;box-shadow:var(--sh-3);overflow:hidden}
+.tm-head{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--border)}
+.tm-title{font-size:14px;font-weight:700;color:var(--txt);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm-x{border:0;background:var(--hover-1);color:var(--sub);width:28px;height:28px;border-radius:8px;cursor:pointer;font-size:16px}
+.tm-x:hover{color:var(--danger)}
+.tm-body{overflow:auto;padding:14px 16px;letter-spacing:-.03em;line-height:1.55}
+.tm-body .td-pre{max-height:none;font-size:12px}
+/* ===== 消息文本可复制 + 复制/追问按钮 ===== */
+.bubble{user-select:text!important}
+.msg-acts{gap:6px!important}
+.act-x{position:relative;width:26px;height:26px;flex:0 0 26px;border:0;padding:0;border-radius:var(--r-pill);
+  background:transparent;color:var(--ter);cursor:pointer;display:flex;align-items:center;justify-content:center;
+  transition:color .2s}
+.act-x:hover{color:var(--me1)}
+.act-x svg{width:15px;height:15px}
+#selAsk{position:fixed;z-index:9200;display:none;transform:translate(-50%,-100%);
+  background:var(--me-grad);color:var(--me-txt);border:0;border-radius:99px;padding:7px 13px;
+  font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.3);white-space:nowrap}
+#selAsk.show{display:block}
+.msg-hit{outline:2px solid var(--me1);outline-offset:3px;border-radius:12px}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%) translateY(10px);z-index:9300;
+  background:var(--bg-elev);color:var(--txt);border:1px solid var(--border);border-radius:99px;
+  padding:8px 16px;font-size:12.5px;box-shadow:var(--sh-2);opacity:0;pointer-events:none;transition:.2s}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* ===== 右上：浏览器 / 文档快捷 + 更多菜单 ===== */
+.addr-bar{position:relative}
+.tb-quick{font-size:12px;padding:7px 10px}
+.more-wrap{position:relative}
+.tb-more{font-size:18px;line-height:1;padding:4px 11px;letter-spacing:1px}
+.tb-more.on{border-color:var(--me1);color:var(--me1)}
+.more-pop{position:absolute;top:calc(100% + 8px);right:0;z-index:70;min-width:180px;
+  background:var(--modal-bg);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--sh-3);padding:6px;display:none}
+.more-pop.show{display:block}
+.more-pop button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;
+  border:0;background:transparent;color:var(--sub);font-size:12.5px;padding:9px 10px;border-radius:8px;cursor:pointer}
+.more-pop button:hover{background:var(--hover-1);color:var(--txt)}
+/* ===== 搜索建议下拉（输入即检索当前对话） ===== */
+.search-sug{position:absolute;z-index:80;left:0;right:0;top:calc(100% + 6px);
+  background:var(--modal-bg);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--sh-3);padding:6px;display:none}
+.search-sug.show{display:block}
+.su-item{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer;
+  font-size:12.5px;color:var(--sub)}
+.su-item:hover{background:var(--hover-1);color:var(--txt)}
+.su-ico{font-size:12px;flex-shrink:0}
+.su-tx{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.su-tx b{color:var(--me1);font-weight:700}
+.sug-empty{padding:8px 10px;font-size:12px;color:var(--ter)}
+/* ===== 纠偏：Agent 说话不要对话栏/气泡；思考·工具·修改一律占一行纯文本 ===== */
+/* AI 最终回复：去掉气泡（背景/边框/圆角/阴影），改为无框纯文本 */
+.msg.ai .bubble{background:transparent!important;border:0!important;border-radius:0!important;
+  box-shadow:none!important;padding:2px 0!important;max-width:100%!important;color:var(--txt)!important}
+/* 思考/工具/模型调用条目：去掉卡片框，压成纯文本一行；字间距明显窄于正文 */
+.trace-row{background:transparent!important;border:0!important;border-radius:0!important;
+  box-shadow:none!important;padding:1px 0!important;margin:0 0 3px!important;
+  max-width:100%!important;letter-spacing:-.055em!important;gap:6px!important;color:var(--sub)!important}
+.trace-row:hover{background:transparent!important;border:0!important}
+.trace-row:hover .tr-sum{color:var(--me1)!important}
+.tr-sum,.tr-meta,.tr-state,.tr-caret{letter-spacing:-.055em!important}
+</style>
+
+<!-- ===== 简洁高级 · 纯视觉重设计（方案A）=====
+     只改「看」：底色/玻璃/阴影/强调色/标签/气泡/圆角。
+     零 DOM、零 JS 改动；不动顶栏地址栏、gauge 明细、左栏按钮、快捷任务圆球、右侧栏把手等任何功能位置。
+     整块可一键回滚：删除 <style id="uiRedesign"> ... </style> 即可恢复原外观。 -->
+<style id="uiRedesign">
+:root{
+  --ur-line:rgba(128,140,160,.16);
+  --ur-accent:#3f6fd8;
+  --ur-panel-dark:#11151d;
+  --ur-app-dark:#0c1015;
+  --ur-panel-light:#ffffff;
+  --ur-app-light:#f6f8fb;
+}
+/* ---- 1) 纯色底：去掉星空渐变图、可读性罩、玻璃颗粒叠层 ---- */
+.bg{background-image:none!important;background-color:var(--bg-app)!important}
+.bg::after,html[data-glass="on"] .bg::after{background:transparent!important}
+.glass-sheet,.glass-grain{display:none!important}
+/* 面板：去 backdrop 模糊 + 去三层阴影，改纯色不透明 */
+.side,.main,.topbar,.input-box,.addr-bar,.more-pop,.search-sug,.ctx-pop,.modal.glass,.side-panel{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  box-shadow:none!important;
+}
+/* 全局阴影变量压平（仍保留 0.5px 级细线由 border 承担） */
+:root,html[data-theme="light"]{
+  --sh-1:0 0 0 .5px var(--ur-line)!important;
+  --sh-2:0 0 0 .5px var(--ur-line)!important;
+  --sh-3:0 0 0 .5px var(--ur-line)!important;
+  --shadow-sm:none!important;--shadow-md:none!important;--shadow-lg:none!important;
+  --g-shadow:none!important;
+}
+/* ---- 2) 单一强调色：紫青渐变 -> 一个墨蓝，全站统一 ---- */
+:root{
+  --me1:#3f6fd8;--me2:#3f6fd8;
+  --me-grad:#3f6fd8;--me-txt:#ffffff;
+  --gauge-fill:#3f6fd8;
+}
+html[data-theme="light"]{
+  --me1:#3f6fd8;--me2:#3f6fd8;--me-grad:#3f6fd8;--me-txt:#ffffff;
+  --gauge-fill:#3f6fd8;
+}
+/* 圆弧/圆角统一收敛到 12px 级，去掉重描边 */
+.bubble{border-radius:12px!important}
+.msg.me .bubble{border-top-right-radius:12px!important}
+.msg.ai .bubble{border-top-left-radius:0!important}
+.input-box{border-radius:14px!important}
+.addr-bar,.sp-addr input{border-radius:10px!important}
+/* ---- 3) 顶栏 / 输入栏轻量化 ---- */
+.topbar{padding:9px 18px!important;gap:12px!important;font-weight:500!important}
+.tb-title{font-size:13px!important;font-weight:500!important}
+.quota-pill,.tb-act,.more-pop,.addr-bar{
+  border:1px solid var(--border)!important;border-radius:9px!important;
+  box-shadow:none!important;background:transparent!important;
+}
+.addr-go{border-radius:8px!important;padding:4px 12px!important}
+.ctx-pop,.more-pop,.search-sug{border:1px solid var(--border)!important;border-radius:10px!important;box-shadow:none!important}
+/* 输入栏底部明细改为「点击才出」：默认不常驻显示（原生逻辑已是点击展开，这里只压掉常驻阴影） */
+.ib-foot{opacity:.72}
+/* ---- 4) 去掉装饰性标签文字（工作栏 / 系统 / 对话窗口）与 logo 渐变字 ---- */
+.panel-tag,.grp-label{display:none!important}
+.logo span{background:none!important;-webkit-background-clip:border-box!important;
+  background-clip:border-box!important;color:var(--txt)!important;letter-spacing:.14em!important;font-weight:500!important}
+.logo .mark{filter:none!important}
+/* 左栏按钮去描边、去渐变，保持可点 */
+.side .btn,.side-foot .btn{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
+.side-foot{border-top:1px solid var(--border)!important}
+/* ---- 5) 三档配色（用户明确指定）----
+   亮档 = 左侧工作栏(.side) + 底部输入框(.input-box)：严格同色。
+   暗档 = 对话窗口(.main) + 顶栏(.topbar)：比亮档暗 15 个亮度点（0-255 尺度）。
+   浅色：亮 #ffffff(255) → 暗 #f0f0f0(240)，差 15。
+   深色：亮 #1a2130(32.6) → 暗 #0e1219(17.7)，差 ~15。 */
+:root{
+  --ur-bright:#1a2130;   /* 深色·亮档：工作栏 = 输入框 */
+  --ur-chat:#0e1219;     /* 深色·暗档：对话窗口 = 顶栏（比亮档暗 ~15 亮度点）*/
+}
+html[data-theme="light"]{
+  --ur-bright:#ffffff;   /* 浅色·亮档：工作栏 = 输入框 = 纯白 */
+  --ur-chat:#f0f0f0;     /* 浅色·暗档：对话窗口 = 顶栏 = 亮度240，比纯白暗15 */
+}
+.side{background:var(--ur-bright)!important;border:1px solid var(--border)!important;border-radius:12px!important}
+.main{background:var(--ur-chat)!important;border:1px solid var(--border)!important;border-radius:12px!important}
+.topbar{background:var(--ur-chat)!important;border-bottom:1px solid var(--border)!important;border-radius:12px 12px 0 0!important}
+/* 关键兼容：文件开头 <style id="glassFix"> 有两条 !important 长写法会在玻璃关时压回脏灰/纯白。
+   这里用同等选择器 + background-color 长写法 + 靠后的源顺序，按亮/暗档分别压住。 */
+html[data-glass="off"] .side{background-color:var(--ur-bright)!important;background-image:none!important}
+html[data-glass="off"] .main,
+html[data-glass="off"] .topbar{background-color:var(--ur-chat)!important;background-image:none!important}
+/* 输入框严格 = 工作栏亮档色（去掉旧灰底特例），保留描边可辨识。 */
+.input-box{background:var(--ur-bright)!important;border:1px solid var(--border-strong)!important}
+html[data-glass="off"] .input-box{background-color:var(--ur-bright)!important;background-image:none!important}
+/* 右侧栏：跟随亮档（工作栏），不透明。
+   原为半透明玻璃 --modal-bg，顶栏右侧会透出来造成「两个打开按钮」重叠的假象。 */
+.side-panel,
+.side-panel .sp-head,
+.sp-addr{background:var(--ur-bright)!important;opacity:1!important}
+/* 抽屉拉出时，顶栏中间地址栏与右组让位：避免被从中间切断、与抽屉标签挤成一行。
+   抽屉内自带地址栏与标签，顶栏左侧标题仍保留。纯 CSS（:has），不动 JS。 */
+body:has(.side-panel.open) .tb-center,
+body:has(.side-panel.open) .tb-right{visibility:hidden!important}
+/* 编程面板关闭态仍挂在右缘并投影 -18px/46px，会在聊天区右缘留下一条发灰渐变带。
+   关闭态去掉投影；展开态保留一条细边，不影响面板本身功能。 */
+.ide-panel{box-shadow:none!important}
+.ide-panel.show{box-shadow:0 0 0 .5px var(--ur-line)!important}
+/* 右缘把手：原 11px 大圆角 + 阴影 + 灰色 --bg-elev，在真机里像个突兀的半圆块。
+   改为极细竖条（无圆角、无阴影、透明底、淡箭头），可点可拖但视觉近乎隐形。 */
+.side-tab{
+  width:14px!important;height:44px!important;top:64px!important;
+  background:transparent!important;border:none!important;border-left:1px solid var(--border)!important;
+  border-radius:0!important;box-shadow:none!important;color:var(--ter)!important;
+  font-size:12px!important;opacity:.5;transition:opacity .15s,right .30s var(--ease-out)!important;
+}
+.side-tab:hover{opacity:1!important;background:transparent!important;color:var(--ur-accent)!important}
+/* ---- 6) 用户消息：中性灰底、无渐变（待用户裁决是否也去气泡，暂保留极淡气泡） ---- */
+.msg.me .bubble{background:#eef1f6!important;color:var(--txt)!important;font-weight:400!important;
+  border:1px solid rgba(15,23,42,.07)!important;box-shadow:none!important}
+html:not([data-theme="light"]) .msg.me .bubble{background:#1a2130!important;border-color:rgba(255,255,255,.09)!important}
+/* ---- 7) 侧栏 tab / 发送按钮跟随单一强调色，去掉紫青渐变 ---- */
+.side-panel .sp-tab.on{background:var(--ur-accent)!important;color:#fff!important;border-color:transparent!important}
+.send,.addr-go,.btn.primary,.dp-ca button.pri,.m-btn.primary,.set-nav .nav-btn.active,
+.comp-chip.on,.sp-tab.on{background:var(--ur-accent)!important;color:#fff!important;border-color:transparent!important;box-shadow:none!important}
+/* ---- 8) 思考/工具/修改：沿用已有「纯文本一行」纠偏，只把字距再收紧一点、行色更淡 ----
+   .msg 是 flex-wrap:wrap，必须给条目 flex:0 0 100% 才能「每条各占一行」——
+   否则多条会横排挤成一行（真机截图已复现此问题，此处修正）。 */
+.trace-row{flex:0 0 100%!important;width:100%!important;color:var(--ter)!important;letter-spacing:-.05em!important}
+.msg.ai .bubble{flex:0 0 100%!important}
+.tr-sum{font-weight:400!important;color:var(--sub)!important}
+.tr-meta,.tr-state,.tr-caret{color:var(--ter)!important}
+</style>
+<style id="uiSideToggleFix">
+/* 2026-11-25 三问题修正：右缘隐藏把手点不中 → ⋮ 旁加可见开关；弹窗不透明；对话居中。
+   整块可一键回滚：删除本 style 块即可回到 11-15 版。 */
+#sideTab{display:none!important}
+.tb-panel{font-size:15px!important;line-height:1!important;min-width:30px!important}
+body:has(.side-panel.open) .tb-center{visibility:hidden!important}
+.tb-right{transition:transform .30s var(--ease-out)!important}
+body:has(.side-panel.open) .tb-right{
+  visibility:visible!important;opacity:1!important;
+  transform:translateX(calc(-1 * min(440px,46vw)))!important;
+}
+.more-pop,.ctx-pop,.search-sug{
+  background:var(--ur-bright)!important;background-image:none!important;
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important;
+  box-shadow:0 6px 22px rgba(0,0,0,.16)!important;color:var(--txt)!important;
+}
+.msgs>.msg{max-width:min(780px,92%)!important;margin-left:auto!important;margin-right:auto!important}
+</style>
 </head>
 <body>
   <!-- 可替换背景图层：整窗背景图（铺在最底层），玻璃面板只模糊这一张静态图 -->
@@ -1076,7 +1636,11 @@
       <div class="logo">
         <span>intent</span>
       </div>
-      <!-- 快捷任务：待机圆球 → 悬停展开成胶囊 → 点击核心展开卡片 -->
+      <span class="panel-tag">工作栏</span>
+    </div>
+    <!-- 快捷任务圆球：移到 intent 正下方；左缘与 intent 的 "I" 严格对齐，
+         展开成胶囊时左缘固定、只向右生长（.side-quick 的 padding 基准见「对齐与呼吸感」）。 -->
+    <div class="side-quick">
       <div class="dotpill" id="quickPill" onmouseenter="quickPillEnter()" onmouseleave="quickPillLeave()">
       <button class="dp-core" onclick="toggleQuickPill()" aria-label="快捷任务" title="快捷任务">
         <svg class="dp-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -1085,15 +1649,17 @@
       </button>
       <div class="dp-card">
         <div class="dp-ct">快捷任务</div>
-        <div class="dp-cd">一句话装不下时，胶囊向下继续展开为卡片：保留图标与标题，再逐步露出详情与操作，内容不会突然跳出。</div>
+        <div class="dp-cd" title="一句话装不下时，胶囊向下继续展开为卡片：保留图标与标题，再逐步露出详情与操作，内容不会突然跳出。">一句话装不下时，胶囊向下继续展开为卡片：保留图标与标题，再逐步露出详情与操作，内容不会突然跳出。</div>
         <div class="dp-ca">
-          <button class="pri" onclick="newChat()">新建对话</button>
-          <button onclick="showKB()">打开知识库</button>
+          <button class="pri" onclick="newChat()" title="新建对话">新建对话</button>
+          <button onclick="showKB()" title="打开知识库">打开知识库</button>
         </div>
       </div>
+      </div>
     </div>
-    </div>
+    <!-- 工具不再在工作栏单独占行：统一收进对话框左下角 ＋ 菜单里调用 -->
     <div class="conv-list" id="convList"></div>
+    <div class="grp-label">系统</div>
     <div class="side-foot">
       <button class="btn wb" id="wbBtn" onclick="openWorkbench()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
@@ -1101,9 +1667,7 @@
       <button class="btn" onclick="showKB()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M8 3v3M16 3v3M4 10h16"/></svg>
         知识库</button>
-      <button class="btn" onclick="showPetPane()" title="桌面桌宠：把装在 intent 上的桌宠唤醒 / 让它下课">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="9.6" cy="11" r=".9" fill="currentColor" stroke="none"/><circle cx="14.4" cy="11" r=".9" fill="currentColor" stroke="none"/><path d="M9.4 14.6q2.6 2 5.2 0"/></svg>
-        桌宠</button>
+      <!-- 桌宠入口已移入「设置 → 个性化」，不再占工作栏一行 -->
       <button class="btn" onclick="showMarket()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18M4.5 9l1.2 11h12.6l1.2-11"/><path d="M8.5 9V6.5a3.5 3.5 0 0 1 7 0V9"/></svg>
         市场</button>
@@ -1118,6 +1682,7 @@
   <div class="main">
     <div class="topbar glass" id="topbar">
       <div class="tb-left">
+        <span class="panel-tag">对话窗口</span>
         <span class="tb-title" id="curTitle" title="双击修改标题">新对话</span>
       </div>
       <div class="tb-center">
@@ -1129,7 +1694,22 @@
         </div>
       </div>
       <div class="tb-right">
-        <button class="tb-act" id="exportBtn" onclick="exportConv()" title="导出当前对话为 Markdown">⤓ 导出</button>
+        <button class="tb-act quota-pill" id="quotaPill" onclick="showQuota()"
+                title="模型额度：当前模型与其他已配置模型的剩余额度">
+          <span class="qp-dot" id="quotaDot"></span>
+          <span id="quotaPillTxt">额度</span>
+        </button>
+        <button class="tb-act tb-panel" id="sideToggleBtn"
+                onclick="toggleSidePanel()" title="右侧边栏（浏览器/文档）"
+                aria-label="打开或收起右侧边栏">▤</button>
+        <div class="more-wrap" id="moreWrap">
+          <button class="tb-act tb-more" id="moreBtn" onclick="toggleMoreMenu(event)" title="更多">⋮</button>
+          <div class="more-pop" id="morePop">
+            <button onclick="moreExport()">⤓ 导出当前对话</button>
+            <button onclick="moreOpenPanel('browser')">🌐 打开浏览器面板</button>
+            <button onclick="moreOpenPanel('doc')">📄 打开文档面板</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="msgs" id="msgs"></div>
@@ -1155,7 +1735,7 @@
     <div class="input-bar">
       <div class="input-box glass" id="inputBox">
         <div class="ib-top">
-          <button class="ib-plus" id="ibPlus" title="添加文件 · 技能 · 插件（Ctrl+K）" onclick="togglePlus()">＋</button>
+          <button class="ib-plus" id="ibPlus" title="添加文件 · 技能 · 插件 · 工具（Ctrl+K）" onclick="togglePlus()">＋</button>
           <textarea id="input" rows="1" placeholder="给 intent 发消息…（Enter 发送 · Shift+Enter 换行 · Ctrl+K 快捷菜单）"></textarea>
           <button class="send" id="send" onclick="send()" title="发送">↑</button>
           <button class="send stop" id="stop" onclick="stopGen()" style="display:none" title="停止生成">■</button>
@@ -1195,6 +1775,14 @@
         <div class="pop-sep"></div>
         <div class="pop-head">插件 Plugins</div>
         <div id="pluginList" class="pop-list"></div>
+        <div class="pop-sep"></div>
+        <!-- 工具统一收在对话框的 ＋ 菜单里调用，不再占工作栏一行 -->
+        <div class="pop-head">工具 Tools</div>
+        <div id="toolList" class="pop-list">
+          <button class="pop-item" onclick="alert('绘画入口：运行时由插件注入到此')"><span class="pi-ico">🎨</span><span class="pi-tx"><span class="pi-name">绘画</span><span class="pi-desc">在对话中调用绘画工具</span></span></button>
+          <!-- 原「点 AI 头像」入口：头像删除后改由对话框 ＋ 菜单调用，功能不丢 -->
+          <button class="pop-item" onclick="togglePlus();toggleIde(true)"><span class="pi-ico">⌘</span><span class="pi-tx"><span class="pi-name">编程界面</span><span class="pi-desc">查看 Agent 正在改的文件</span></span></button>
+        </div>
       </div>
       <!-- 模型切换菜单 -->
       <div class="pop" id="modelMenu">
@@ -1202,6 +1790,26 @@
         <div id="modelList" class="pop-list"></div>
       </div>
       <input type="file" id="fileInput" style="display:none" onchange="onFilePicked(this)">
+    </div>
+  </div>
+
+  <!-- 模型额度弹窗 -->
+  <div class="mask" id="quotaMask">
+    <div class="modal settings glass" style="width:min(780px,94vw);height:min(820px,92vh)">
+      <button class="set-close" title="关闭" onclick="hideQuota()">✕</button>
+      <div class="set-nav">
+        <button class="nav-btn active">模型额度</button>
+      </div>
+      <div class="set-body">
+        <div class="set-pane">
+          <h4>模型额度</h4>
+          <div class="desc">剩余额度读自<b>商汤控制台官方额度接口</b>的 5 小时 / 每周滚动积分池，连接一次后自动续期、每 3 分钟同步；每次调用的真实 Token 消耗由接口直接返回并自动累计。绝不拿本机计数冒充厂商额度。本地模型不限量。</div>
+          <div id="quotaConsole"></div>
+          <div id="quotaList"></div>
+          <div class="desc" id="quotaAuto" style="margin-top:10px">系统自动同步中…</div>
+          <div class="desc" id="quotaFoot" style="margin-top:10px"></div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1346,6 +1954,10 @@
         <button class="nav-btn" data-pane="device" onclick="setPane('device')">设备</button>
         <button class="nav-btn" data-pane="workbench" onclick="setPane('workbench')">工作台</button>
         <button class="nav-btn" data-pane="theme" onclick="setPane('theme')">个性化</button>
+        <!-- 桌宠入口从工作栏移入设置左侧导航：不增加右栏内容高度，
+             避免把主题卡片推进底部常驻的浮动预览窗。点击打开市场桌宠页。 -->
+        <button class="nav-btn" id="petNavBtn" onclick="showPetPane()"
+                title="唤醒 / 让桌宠下课，以及桌宠插件管理（市场桌宠页）">桌宠 ↗</button>
         <div class="build-tag">构建 vFIX4·1031</div>
       </div>
       <div class="set-body">
@@ -1473,6 +2085,15 @@
         <div id="pane-theme" class="set-pane" style="display:none">
           <h4>个性化</h4>
           <div class="desc">先挑主题，再调材质和背景。下面的<b>实时外观预览</b>会同步还原「背景图 + 可见度 + 玻璃磨砂 + 对话框 / 浏览器」的真实观感；玻璃、可见度、画面焦点这些要边看边调的项都紧挨着它，滚动时也一直吸顶可见。</div>
+
+          <!-- 窗口布局（吸附）：压成一行，避免把主题卡片推进底部常驻的浮动预览窗 -->
+          <div class="sw-group" style="margin:10px 0 12px">
+            <div class="sw-row" title="只改面板间距与圆角；颜色 / 主题 / 玻璃质感跟随本页「外观主题 / 玻璃材质 / 背景」设置，换主题时开与关一起变。">
+              <label>窗口布局 · 面板吸附（贴边融合）</label>
+              <button class="sw" id="s_dock" role="switch" aria-checked="true"
+                      onclick="toggleSw(this,'setDock')"><span class="sw-k"></span></button>
+            </div>
+          </div>
 
           <!-- 1. 外观主题 -->
           <div class="field">
@@ -1752,15 +2373,9 @@ function addMsg(role, text, animate){
   const eh = document.getElementById('emptyHint'); if(eh) eh.remove();
   const div = document.createElement('div');
   div.className = 'msg ' + (role === 'me' ? 'me' : 'ai');
-  div.innerHTML = '<div class="avatar">' + (role === 'me' ? '我' : 'i') + '</div>' +
-                  '<div class="bubble">' + esc(text) + (animate ? '<span class="cursor"></span>' : '') + '</div>';
-  if(role !== 'me'){
-    // AI 头像可点：打开「VS Code 风格编程面板」，看它正在改哪些文件
-    const av = div.querySelector('.avatar');
-    if(av){ av.title = '点击查看 AI 正在改的文件'; av.style.cursor = 'pointer';
-            av.onclick = () => toggleIde(true); }
-  }
+  div.innerHTML = '<div class="bubble">' + esc(text) + (animate ? '<span class="cursor"></span>' : '') + '</div>';
   msgs.appendChild(div); scrollEnd();
+  try { _linkify(div.querySelector('.bubble')); } catch(e){}
   return div.querySelector('.bubble');
 }
 function renderHistory(list){
@@ -1810,8 +2425,7 @@ async function addrGo(){
   const q = (inp ? inp.value : '').trim();
   if(!q) return;
   if(inp) inp.value = '';
-  const r = await pywebview.api.open_url(q);
-  if(!r.ok) alert(r.msg || (r.error || '打开失败'));
+  openSideBrowser(q);
 }
 function startRename(){
   const t = document.getElementById('curTitle');
@@ -1979,6 +2593,7 @@ window.__onDone = title => {
     if(_inkRaf){ cancelAnimationFrame(_inkRaf); _inkRaf = 0; }
     _inkFlush();
     window._curBubble.innerHTML = mdRender(window._full || '');
+    try { _linkify(window._curBubble); } catch(e){}
     _addMsgActs(window._curBubble);
   }
   _collapseBook();
@@ -2005,12 +2620,25 @@ window.__onError = err => {
   toggleStop(false);
 };
 window.__onNewConv = c => { curId = c.id; curTitle = c.title; refreshList(); };
+window.__onFedSession = async s => {
+  const tip = '收到来自「' + (s.from || '远端设备') + '」的会话：' + (s.messages || 0) + ' 条消息'
+            + (s.memories ? '、' + s.memories + ' 条记忆' : '')
+            + (s.reminders ? '、' + s.reminders + ' 条提醒' : '');
+  if(busy){
+    refreshList();
+    window.__onNotice(tip + '（本端正忙，已存进会话列表，稍后点开即可接着聊）');
+    return;
+  }
+  const ok = await openConv(s.id);
+  window.__onNotice(ok ? tip + '。可以直接接着聊。' : tip + '（已存进会话列表）');
+};
 window.__onTextReset = t => {
   if(window._curBubble){
     // 内容被整体替换，先把在途的缓冲冲刷掉，避免和富文本错位
     _inkBuf = '';
     if(_inkRaf){ cancelAnimationFrame(_inkRaf); _inkRaf = 0; }
     window._curBubble.innerHTML = mdRender(t || '') + '<span class="cursor"></span>';
+    try { _linkify(window._curBubble); } catch(e){}
   }
   window._full = t || '';
 };
@@ -2713,6 +3341,314 @@ async function showKB(){
   document.body.classList.add('modal-open');
   kbPane('kb-doc');
 }
+/* ---------- 模型额度 ---------- */
+const escAttr = s => esc(s).replace(/"/g, '&quot;');
+function _qFmt(n){
+  if(n === null || n === undefined || n === '') return '—';
+  const v = Number(n);
+  if(!isFinite(v)) return '—';
+  if(v >= 1e8) return (v / 1e8).toFixed(2) + ' 亿';
+  if(v >= 1e4) return (v / 1e4).toFixed(2) + ' 万';
+  return String(Math.round(v));
+}
+function hideQuota(){
+  document.getElementById('quotaMask').classList.remove('show');
+  document.body.classList.remove('modal-open');
+}
+async function showQuota(){
+  document.getElementById('quotaMask').classList.add('show');
+  document.body.classList.add('modal-open');
+  // 打开面板时按需补一次官方额度同步（后台异步，不阻塞面板渲染）
+  try{
+    const st = await pywebview.api.quota_console_status();
+    if(!st || st.connected !== true) await pywebview.api.quota_console_refresh();
+  }catch(e){}
+  await quotaRefresh(false);
+}
+async function quotaRefresh(force){
+  const box = document.getElementById('quotaList');
+  box.innerHTML = '<div class="desc">查询中…</div>';
+  let r;
+  try{ r = await pywebview.api.quota_overview(!!force); }
+  catch(e){ box.innerHTML = '<div class="desc">查询失败：' + esc(e) + '</div>'; return; }
+  renderQuota(r);
+  quotaPillUpdate(r);
+}
+function renderQuota(r){
+  const box = document.getElementById('quotaList');
+  const foot = document.getElementById('quotaFoot');
+  if(r && r.error){ box.innerHTML = '<div class="desc">后端出错：' + esc(r.error) + '</div>'; return; }
+  const rows = (r && r.providers) || [];
+  if(!rows.length){ box.innerHTML = '<div class="desc">没有已配置的模型。</div>'; return; }
+  const STATUS = {ok:'读数正常', auto:'本机实时计量', unavailable:'余额接口不可用',
+                  unconfigured:'自动查询中', needs_login:'需连接控制台',
+                  parse_error:'解析失败', error:'查询失败', unknown:'未知'};
+  const qc = r && r.console;
+  const qcOk = !!(qc && qc.ok === true && isFinite(Number(qc.remaining)));
+  renderQuotaConsole(qc);
+  const autoEl = document.getElementById('quotaAuto');
+  if(autoEl){
+    const ts = r && r.updated ? new Date(r.updated * 1000).toLocaleTimeString('zh-CN', {hour12:false}) : '—';
+    autoEl.textContent = qcOk
+      ? '官方额度：商汤控制台 pool-usage · 每 3 分钟自动同步 · 最近更新 ' + ts
+      : '官方额度待连接 · 本机真实用量每 10 秒实时同步 · 最近更新 ' + ts;
+  }
+  box.innerHTML = rows.map(function(x){
+    const local = x.kind === 'local-engine';
+    const rem = local ? '不限量'
+      : (x.remaining === null || x.remaining === undefined
+          ? (x.status === 'error' ? '查询失败' : '连接控制台后显示官方额度')
+          : _qMoney(x.remaining, x.unit));
+    // 预览桩返回的是万能代理，只有真实 JSON 的布尔 true 才算有效数据
+    const winOk = !!(x.windows && x.windows.has_events === true
+                     && x.windows.w5h && isFinite(Number(x.windows.w5h.tokens)));
+    const wFb = !!(x.windows && x.windows.fallback === true
+                   && isFinite(Number(x.windows.all_time_tokens))
+                   && Number(x.windows.all_time_tokens) > 0);
+    const win = winOk
+      ? '<div class="q-meta">滚动窗口实测：5h ' + _qFmt(x.windows.w5h.tokens)
+        + ' tok / ' + x.windows.w5h.requests + ' 次（' + _qDur(x.windows.w5h.release_in)
+        + ' 后开始释放）· 7d ' + _qFmt(x.windows.w7d.tokens) + ' tok / '
+        + x.windows.w7d.requests + ' 次</div>'
+      : (wFb ? '<div class="q-meta">本机实测累计：'
+          + _qFmt(x.windows.all_time_tokens) + ' token · '
+          + _qFmt(x.windows.all_time_requests) + ' 次调用</div>' : '');
+    // route() 未开自动路由时把用量全记在 main 名下，别的行显示 0 会误导
+    const used = x.used_tracked ? _qFmt(x.used) + ' token' : '未单独统计';
+    const meta = [x.model, x.endpoint, x.masked_key ? 'Key ' + x.masked_key : '']
+      .filter(Boolean).map(esc).join(' · ');
+    const detail = x.detail || '';
+    return '<div class="q-row' + (x.active ? ' active' : '') + '">'
+      + '<div class="q-head"><span class="q-name">' + esc(x.name || x.id) + '</span>'
+      + (x.active ? '<span class="q-tag on">当前使用</span>' : '')
+      + '<span class="q-tag">' + (local ? '本地' : '云端') + '</span></div>'
+      + '<div class="q-meta">' + meta + '</div>'
+      + '<div class="q-num">'
+      +   '<span><span class="lab">剩余 </span><b>' + esc(rem) + '</b></span>'
+      +   '<span><span class="lab">已用 </span><b>' + esc(used) + '</b></span>'
+      +   '<span><span class="lab">状态 </span><b>' + esc(STATUS[x.status] || x.status || '—') + '</b></span>'
+      + '</div>'
+      + (detail ? '<div class="q-meta">' + esc(detail) + '</div>' : '')
+      + win
+      + '</div>';
+  }).join('');
+  const t = (r && r.today) || {};
+  const tok = (Number(t.prompt) || 0) + (Number(t.completion) || 0);
+  foot.textContent = '今日合计：' + _qFmt(tok) + ' token · '
+    + (t.requests || 0) + ' 次调用。用量取自每次调用响应体的真实 usage，实时累计。';
+}
+/* 商汤控制台官方额度：5h / 7d 滚动积分池。数字全部来自 pool-usage 原始返回。 */
+function renderQuotaConsole(c){
+  const box = document.getElementById('quotaConsole');
+  if(!box) return;
+  const ok = !!(c && c.ok === true && isFinite(Number(c.remaining)));
+  if(!ok){
+    const st = (c && c.state) || 'pending';
+    const tip = st === 'needs_login'
+      ? '官方额度读自商汤控制台自己的接口，需要复用网页登录态。点一次「连接商汤控制台」，在官方页面用自己的账号登录；登录态留在本机、自动续期，此后无需再操作。'
+      : ((c && c.detail) || '正在读取商汤控制台官方额度…');
+    box.innerHTML = '<div class="qc-box">'
+      + '<div class="qc-top"><span class="qc-title">官方剩余额度</span>'
+      + '<span class="qc-state off">' + (st === 'needs_login' ? '未连接' : '同步中') + '</span></div>'
+      + '<div class="qc-note">' + esc(tip) + '</div>'
+      + '<div class="qc-top" style="margin-top:9px">'
+      + '<button class="qc-btn" onclick="quotaConsoleConnect()">连接商汤控制台（一次）</button>'
+      + '<button class="qc-btn" onclick="quotaConsoleRefresh()">立即同步</button>'
+      + '</div><div class="qc-note" id="qcNote"></div></div>';
+    return;
+  }
+  const lim = Number(c.limit) || 0, used = Number(c.used) || 0, rem = Number(c.remaining) || 0;
+  const pct = lim > 0 ? Math.max(0, Math.min(100, rem / lim * 100)) : 0;
+  const poolName = (c.current && c.current.name) || '积分池';
+  const wk = isFinite(Number(c.week_remaining)) ? _qFmt(c.week_remaining) : '—';
+  const reset = (c.reset_in !== null && c.reset_in !== undefined && isFinite(Number(c.reset_in)))
+    ? _qDur(c.reset_in) + '后重置' : '滚动窗口';
+  let pools = '';
+  if(Array.isArray(c.pools)){
+    pools = c.pools.map(function(p){
+      if(!p || typeof p !== 'object') return '';
+      const a = p.w5h || {}, b = p.w7d || {};
+      return '<div class="qc-pool"><b>' + esc(p.name || '积分池') + '</b>（'
+        + (p.pool_type === 'dedicated' ? '专属池' : '通用池') + '）· '
+        + '5h 剩 <b>' + _qFmt(a.remaining) + '</b> / ' + _qFmt(a.limit)
+        + '（已用 ' + _qFmt(a.used) + '） · '
+        + '7d 剩 <b>' + _qFmt(b.remaining) + '</b> / ' + _qFmt(b.limit)
+        + (Number(p.grant_balance) > 0 ? ' · 返赠 ' + _qFmt(p.grant_balance) : '')
+        + '</div>';
+    }).join('');
+  }
+  box.innerHTML = '<div class="qc-box">'
+    + '<div class="qc-top"><span class="qc-title">官方剩余额度 · ' + esc(poolName) + '</span>'
+    + '<span class="qc-state">已连接</span>'
+    + '<button class="qc-btn" onclick="quotaConsoleRefresh()">立即同步</button></div>'
+    + '<div class="qc-big"><b>' + _qFmt(rem) + '</b><span>积分 · 5 小时滚动窗口剩余</span></div>'
+    + '<div class="qc-bar"><i style="width:' + pct.toFixed(1) + '%"></i></div>'
+    + '<div class="qc-grid"><span>上限 <b>' + _qFmt(lim) + '</b></span>'
+    + '<span>已用 <b>' + _qFmt(used) + '</b></span>'
+    + '<span>剩余 <b>' + _qFmt(rem) + '</b></span>'
+    + '<span>' + esc(reset) + '</span></div>'
+    + '<div class="qc-grid"><span>本周剩余 <b>' + wk + '</b> / ' + _qFmt(c.week_limit) + '</span></div>'
+    + pools
+    + '<div class="qc-note" id="qcNote">数据来自商汤控制台 pool-usage 官方接口，每 3 分钟自动同步。</div>'
+    + '</div>';
+}
+let _qcWaitTimer = 0;
+async function quotaConsoleConnect(){
+  const note = document.getElementById('qcNote');
+  try{
+    const r = await pywebview.api.quota_console_connect();
+    if(note) note.textContent = (r && r.ok)
+      ? (r.detail || '已打开登录页') : ('打开失败：' + ((r && r.error) || '未知错误'));
+  }catch(e){ if(note) note.textContent = '打开失败：' + e; return; }
+  // 登录是在外部浏览器里完成的：自动等官方读数出现，用户不必再点任何按钮。
+  if(_qcWaitTimer) clearInterval(_qcWaitTimer);
+  let n = 0;
+  _qcWaitTimer = setInterval(async function(){
+    n++;
+    try{ await quotaRefresh(false); }catch(e){}
+    const box = document.getElementById('quotaConsole');
+    if(box && /已连接/.test(box.innerHTML || '')){
+      clearInterval(_qcWaitTimer); _qcWaitTimer = 0; return;
+    }
+    const el = document.getElementById('qcNote');
+    if(n % 2 === 0 && el){
+      el.textContent = '等待控制台登录完成…（登录后在浏览器里关掉该窗口即可，'
+        + '额度会自动出现；已等待 ' + (n * 5) + ' 秒）';
+    }
+    if(n >= 72){ clearInterval(_qcWaitTimer); _qcWaitTimer = 0; }
+  }, 5000);
+}
+async function quotaConsoleRefresh(){
+  const note = document.getElementById('qcNote');
+  try{
+    await pywebview.api.quota_console_refresh();
+    if(note) note.textContent = '正在同步官方额度，稍后自动更新…';
+  }catch(e){ if(note) note.textContent = '同步失败：' + e; }
+  setTimeout(function(){ quotaRefresh(false); }, 3500);
+}
+/* 额度数值格式化：货币符号前置，token / 积分后置。 */
+function _qMoney(v, unit){
+  const n = Number(v);
+  if(!isFinite(n)) return '—';
+  const u = String(unit || '');
+  // 货币要保留两位小数；_qFmt 是给 token 大数用的，会取整丢掉角分
+  const money = x => x >= 1000 ? _qFmt(x) : x.toFixed(2);
+  if(u === 'USD') return '$' + money(n);
+  if(u === 'CNY') return '¥' + money(n);
+  if(u === '积分') return _qFmt(n) + ' 积分';
+  if(u === '余额') return money(n);
+  return _qFmt(n) + ' ' + (u === 'Ktoken' ? 'Ktok' : 'tok');
+}
+function _qDur(sec){
+  let s = Math.max(0, Math.floor(Number(sec) || 0));
+  if(s < 60) return s + 's';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h > 0 ? (h + 'h' + (m ? m + 'm' : '')) : (m + 'm');
+}
+function quotaPillUpdate(r){
+  const t = document.getElementById('quotaPillTxt');
+  const d = document.getElementById('quotaDot');
+  if(!t || !d) return;
+  const rows = (r && r.providers) || [];
+  const cur = rows.find(x => x.active) || rows[0];
+  // 实时用量：后端 usage_summary 每次重算（不走 probe 缓存）。
+  const today = (r && r.today) || {};
+  const usedTok = (Number(today.prompt) || 0) + (Number(today.completion) || 0);
+  const useTail = '用 ' + _qFmt(usedTok) + ' tok';
+  const w = r && r.windows, w5 = w && w.w5h, w7 = w && w.w7d;
+  const bal = r && r.balance;
+  const qc = r && r.console;
+  // 预览桩的万能代理不是真实数据：只认 JSON 里真正的 true / 数字
+  const wOk = !!(w && w.has_events === true && w5 && isFinite(Number(w5.tokens)));
+  const balOk = !!(bal && bal.ok === true && isFinite(Number(bal.remaining)));
+  const qcOk = !!(qc && qc.ok === true && isFinite(Number(qc.remaining)));
+  const wFb = !!(w && w.fallback === true && isFinite(Number(w.all_time_tokens))
+                 && Number(w.all_time_tokens) > 0);
+  if(!cur){ t.textContent = useTail; d.className = 'qp-dot'; return; }
+  const name = cur.model || cur.name || cur.id;
+  let tail, cls = 'ok', source;
+  if(cur.kind === 'local-engine'){
+    tail = '不限量'; source = '本地推理不限量';
+  }else if(qcOk){
+    // 商汤控制台 pool-usage 官方读数：5h 窗口真实剩余积分 + 重置倒计时
+    tail = '剩 ' + _qFmt(qc.remaining) + ' 积分';
+    if(qc.reset_in !== null && qc.reset_in !== undefined && isFinite(Number(qc.reset_in)))
+      tail += ' · ' + _qDur(qc.reset_in);
+    source = '商汤控制台 pool-usage 官方额度 · '
+      + ((qc.current && qc.current.name) || '积分池');
+  }else if(balOk){
+    // 网关提供了余额接口：显示厂商返回的真实余额
+    tail = '剩 ' + _qMoney(bal.remaining, bal.unit);
+    source = '网关余额接口 ' + (bal.endpoint || '') + ' · 字段 ' + (bal.field || '');
+  }else if(cur.remaining !== null && cur.remaining !== undefined){
+    tail = '剩 ' + _qMoney(cur.remaining, cur.unit);
+    source = cur.detail || '网关余额接口';
+  }else if(wOk){
+    // 网关没有余额接口：显示 5h 滚动窗口内真实用量 + 释放倒计时
+    tail = '5h ' + _qFmt(w5.tokens) + ' tok';
+    if(w5.release_in !== null && w5.release_in !== undefined)
+      tail += ' · ' + _qDur(w5.release_in) + '后释放';
+    source = '官方额度连接前的本机滚动窗口用量（每次调用响应体的真实 usage）';
+  }else if(cur.status === 'error'){
+    tail = '查询失败'; cls = 'bad'; source = cur.detail || '';
+  }else if(wFb){
+    tail = '累计 ' + _qFmt(w.all_time_tokens) + ' tok · 连接额度';
+    cls = 'warn';
+    source = '本机真实累计用量；连接商汤控制台后自动改显官方剩余积分';
+  }else{
+    tail = '连接额度';
+    cls = 'warn';
+    source = '点顶栏胶囊打开面板，连接一次商汤控制台即可自动同步官方额度';
+  }
+  // 值没变不写 DOM，避免闪动；官方读数到手后以官方数字为主，不再堆砌用量
+  const txt = qcOk ? tail : (useTail + ' · ' + tail);
+  if(t.textContent !== txt) t.textContent = txt;
+  d.className = 'qp-dot ' + cls;
+  document.getElementById('quotaPill').title =
+    '当前模型：' + name
+    + '\n取数方式：' + (source || '自动')
+    + (qcOk ? '\n官方 5h 窗口：剩 ' + _qFmt(qc.remaining) + ' / ' + _qFmt(qc.limit)
+              + ' 积分 · 已用 ' + _qFmt(qc.used)
+              + '\n本周剩余：' + _qFmt(qc.week_remaining) + ' 积分' : '')
+    + '\n今日实时用量：' + _qFmt(usedTok) + ' token · ' + (today.requests || 0) + ' 次调用'
+    + (wOk
+        ? '\n5 小时窗口：' + _qFmt(w5.tokens) + ' token · ' + w5.requests + ' 次 · '
+          + _qDur(w5.release_in) + ' 后开始释放'
+          + '\n7 天窗口：' + _qFmt(w7.tokens) + ' token · ' + w7.requests + ' 次'
+        : '')
+    + '\n累计已用：' + _qFmt(Number(cur.used) || 0) + ' token'
+    + '\n（官方额度每 3 分钟自动同步；本机用量每 10 秒实时刷新）'
+    + '\n点击查看全部已配置模型';
+}
+let _quotaBusy = false;
+async function quotaPillInit(){
+  if(_quotaBusy) return;
+  _quotaBusy = true;
+  // 后台查询失败时保留上一次数值，绝不写「查询中…」到顶栏（会闪）
+  try{ quotaPillUpdate(await pywebview.api.quota_overview(false)); }catch(e){}
+  finally{ _quotaBusy = false; }
+}
+/* 自动实时展示：启动即查 → 定时轮询 + 窗口重新可见时补查 + 每次回复结束立即刷新。
+   force=false 走后端 _PROBE_CACHE，不会把厂商余额接口打爆。 */
+let _quotaAutoStarted = false, _quotaTimer = 0;
+function quotaAutoStart(){
+  if(_quotaAutoStarted) return;
+  _quotaAutoStarted = true;
+  const QUOTA_MS = 10000;   // 10s 自动同步：用量来自每次调用返回的 usage，查询是本地+缓存，不会打爆接口
+  _quotaTimer = setInterval(() => { if(!document.hidden) quotaPillInit(); }, QUOTA_MS);
+  document.addEventListener('visibilitychange', () => {
+    if(!document.hidden) quotaPillInit();
+  });
+  // 一次回复刚结束就是用量变化的时刻，立刻刷新一次，不等下个轮询
+  const prevDone = window.__onDone;
+  window.__onDone = function(title){
+    let ret;
+    try{ ret = prevDone ? prevDone(title) : undefined; }
+    finally{ quotaPillInit(); }
+    return ret;
+  };
+}
+
 function hideKB(){ document.getElementById('kbMask').classList.remove('show'); document.body.classList.remove('modal-open'); }
 function kbPane(name){
   document.querySelectorAll('#kbMask .set-pane').forEach(p => { p.style.display = (p.id === 'pane-' + name) ? '' : 'none'; });
@@ -3079,6 +4015,8 @@ async function showSettings(){
   const rf = document.getElementById('s_refract');
   if(rf) rf.setAttribute('aria-checked', s.glass_refract !== false ? 'true' : 'false');
   applyGlass(s.glass_enabled !== false, s.glass_refract !== false);
+  const dk = document.getElementById('s_dock');
+  if(dk) dk.setAttribute('aria-checked', document.documentElement.getAttribute('data-dock') === 'on' ? 'true' : 'false');
   // 玻璃 / 磨砂按组件独立：把后端存的组件清单读进 _settings 再应用
   window._settings = window._settings || {};
   window._settings.glass = s.glass_enabled !== false;
@@ -3096,6 +4034,10 @@ async function showSettings(){
 }
 function applyWorkbench(s){
   const on = !!s && s.workbench_enabled !== false && s.workbench_enabled !== 'false';
+  // visibility 复算读的是 window._settings；boot 里它比这里晚拿到 workbench_enabled，
+  // 不同步就会把刚隐藏的按钮又显示回来（开关关了也不生效）。
+  window._settings = window._settings || {};
+  window._settings.workbench_enabled = on;
   const b = document.getElementById('wbBtn');
   if(b) b.style.display = on ? '' : 'none';
   applyWorkbenchVisibility();
@@ -3138,8 +4080,11 @@ async function setTheme(t){
   try { localStorage.setItem('qd-theme', t); } catch(e){}
   // 同步：把原生标题栏也染成对应深浅色
   try { await pywebview.api.win_set_dark(t !== 'light'); } catch(e){}
-  // 主题变化会改整窗玻璃底色（黑玻璃 / 白玻璃），重刷 DWM + 窗体透明
-  try { await pywebview.api.set_glass(window._glassOn !== false); } catch(e){}
+  // 主题变化会改整窗玻璃底色（黑玻璃 / 白玻璃），重刷 DWM + 窗体透明。
+  // 必须按当前真实状态传值：window._glassOn 未初始化时 `undefined !== false`
+  // 会被判成 true，把已经关掉玻璃的窗口重新设成透明（另一种残留来源）。
+  const glassOn = document.documentElement.getAttribute('data-glass') === 'on';
+  try { await pywebview.api.set_glass(glassOn); } catch(e){}
 }
 /* ---------- 玻璃材质开关 ---------- */
 /* 玻璃 / 磨砂按组件独立开启：给各组件直接注入 backdrop-filter，未选中即纯色实底 */
@@ -3213,7 +4158,11 @@ function applyGlass(on, refract){
   root.setAttribute('data-glass', on ? 'on' : 'off');
   root.setAttribute('data-refract', refract ? 'on' : 'off');
   window._glassOn = on;
+  // applyGlassComps 的 master 读 _settings.glass；不在这里同步的话，
+  // 用户关玻璃后组件仍按 master=true 注入内联 backdrop-filter（磨砂残留）。
+  if(window._settings) window._settings.glass = on;
   applyGlassComps();
+  syncRegionEnabled();   // 关 → 浓度锁 1；开 → 恢复主题默认浓度
   updateBgPreview();
 }
 async function setGlass(on){
@@ -3606,6 +4555,7 @@ async function applyModel(i){
   if(!r.ok){ alert('切换失败：' + (r.error || '')); return; }
   refreshModelName(r.settings || s);
   renderStatus(await pywebview.api.get_status());
+  quotaPillInit();   // 换了模型，顶栏额度胶囊跟着换
 }
 function refreshModelName(s){
   if(!s) return;
@@ -3758,15 +4708,25 @@ async function setGlassBlur(px){
 
 /* ---------- 区域独立控制：任务栏(side) / 聊天区(main) ----------
    两者彻底解耦：整窗玻璃开关不再影响它们，浓度也各存各的。 */
+function _glassSolid(){
+  // 关玻璃 = 纯色实底，面板不允许带任何 alpha。
+  return document.documentElement.getAttribute('data-glass') !== 'on';
+}
 function applySideOpacity(v){
   const n = Number(v);
   // 负值代表「跟随主题默认」，不能当成 0（全透明）处理
   window._sideOp = (isNaN(n) || n < 0) ? _themeDefault('side') : Math.max(0, Math.min(1, n));
+  // 关键：切主题会走 applyTheme → refreshRegionOpacity 重写浓度。若这里不挡住，
+  // 关玻璃时被 syncRegionEnabled 锁死的 1.000 会被主题默认值(.85/.92)覆盖，
+  // 面板重新变半透明、透出背景图 → 用户看到的「玻璃 / 窗口透明残留」。
+  // 把约束下沉到写入口，任何调用路径（切主题 / 读设置 / 拖滑块）都无法绕过。
+  if(_glassSolid()) window._sideOp = 1;
   document.documentElement.style.setProperty('--side-op', window._sideOp.toFixed(3));
 }
 function applyMainOpacity(v){
   const n = Number(v);
   window._mainOp = (isNaN(n) || n < 0) ? _themeDefault('main') : Math.max(0, Math.min(1, n));
+  if(_glassSolid()) window._mainOp = 1;
   document.documentElement.style.setProperty('--main-op', window._mainOp.toFixed(3));
 }
 /* 主题默认浓度：读 --side-op-def / --main-op-def（这两个变量从不被内联覆盖，
@@ -3905,6 +4865,9 @@ window.addEventListener('DOMContentLoaded', () => {
           message: '启动流程中断：' + ((e && e.message) || e)
         }));
       } catch(_){}
+    } finally {
+      /* 无论成功失败，都在这里一次性显示完整界面（消除启动期半成品闪烁） */
+      try { document.documentElement.removeAttribute('data-booting'); } catch(_){}
     }
   };
   const bootInner = async () => {
@@ -3967,6 +4930,8 @@ window.addEventListener('DOMContentLoaded', () => {
       try { await refreshPluginFlags(); } catch(e){}   // 插件安装状态扫描（工作台入口 / 编程面板）
       applyRegionSettings(s);  // 任务栏 / 聊天区 各自的玻璃与浓度
       refreshModelName(s); // 输入框右下角模型名 + 是否已配置
+      quotaPillInit();     // 顶栏额度胶囊：剩余额度 + 实时用量
+      quotaAutoStart();    // 自动定时查询 / 窗口可见补查 / 回复结束即刷
       if(!s.configured) showSettings();
     } catch(e){}
   };
@@ -3994,6 +4959,51 @@ async function toggleSw(el, fnName){
   el.setAttribute('aria-checked', on ? 'true' : 'false');
   try{ await window[fnName](on); }catch(e){}
 }
+/* ---------- 工作栏收缩：只在「贴边吸附」形态下是一项可用能力 ----------
+   非贴边形态下：canCollapseSide() 为 false，所有入口直接拒绝；
+   且 dockCollapse 的 CSS 带双条件，绕开 JS 强写属性也不会有任何视觉变化。 */
+function canCollapseSide(){
+  return document.documentElement.getAttribute('data-dock') === 'on';
+}
+function isSideMini(){
+  return document.documentElement.getAttribute('data-side-mini') === '1';
+}
+function setSideMini(on){
+  const root = document.documentElement;
+  if(on && canCollapseSide()) root.setAttribute('data-side-mini','1');
+  else root.removeAttribute('data-side-mini');
+  return isSideMini();
+}
+function toggleSideMini(){
+  if(!canCollapseSide()) return false;
+  return setSideMini(!isSideMini());
+}
+/* 面板吸附（设置 → 个性化 → 窗口布局）：只切布局几何，配色/主题/玻璃一律不碰 */
+function setDock(on){
+  const v = on ? 'on' : 'off';
+  document.documentElement.setAttribute('data-dock', v);
+  if(v !== 'on') setSideMini(false);   // 关吸附时若还收缩着，强制还原成完整工作栏
+  try { localStorage.setItem('qd-dock', v); } catch(e){}
+}
+/* 收缩入口：双击工作栏头部切换；收缩态下点窄条任意处还原。
+   非贴边形态点这两处都不会产生任何副作用。 */
+(function(){
+  const side = document.querySelector('.side');
+  const head = document.querySelector('.side-head');
+  let justExpanded = 0;
+  if(head) head.addEventListener('dblclick', e => {
+    if(e.target.closest && e.target.closest('.logo')) return;   // 双击 intent 文字仍可正常选词，不误收工作栏
+    e.preventDefault();
+    if(Date.now() - justExpanded < 450) return;   // 刚点窄条展开，别把这次双击又收回去
+    toggleSideMini();
+  });
+  if(side) side.addEventListener('click', e => {
+    if(!isSideMini()) return;
+    e.preventDefault(); e.stopPropagation();
+    justExpanded = Date.now();
+    setSideMini(false);
+  });
+})();
 
 /* ---------- 圆点 → 胶囊 → 信息卡 ----------
    悬停圆球区域：圆球向两侧展开成胶囊（图标 + 「快捷任务」文字）；
@@ -4054,25 +5064,29 @@ function likeAct(btn){
 
 /* ---------- 侧栏拖拽：零延迟 / 不摇晃 / 松手吸附 ---------- */
 (function(){
-  const SNAP = [176, 200, 236, 268, 300, 340];   // 吸附档位
-  const MINW = 168, MAXW = 380;
+  const SNAP = [176, 200, 236, 268, 300, 340];   // 常规吸附档位
+  const MINI_W = 48;                             // 收缩后的窄条宽度
+  const MINW_NORMAL = 168, MINW_DOCK = MINI_W, MAXW = 380;
   const root = document.documentElement;
   const grip = document.getElementById('sideGrip');
   if(!grip) return;
 
   const saved = parseInt(localStorage.getItem('qd-side-w') || '0', 10);
-  if(saved >= MINW && saved <= MAXW) root.style.setProperty('--side-w', saved + 'px');
+  if(saved >= MINW_NORMAL && saved <= MAXW) root.style.setProperty('--side-w', saved + 'px');
   const curW = () => parseFloat(getComputedStyle(root).getPropertyValue('--side-w')) || 236;
 
   let dragging = false, raf = 0, pending = 0, startX = 0, startW = 0, snapT = 0;
+  let lastNormalW = 236;                        // 收缩前宽度，展开时原样还原
 
   const paint = () => { raf = 0; root.style.setProperty('--side-w', pending + 'px'); };
 
   grip.addEventListener('pointerdown', e => {
     e.preventDefault();
+    if(isSideMini()){ setSideMini(false); return; }   // 收缩态按一下把手 = 还原，不启动拖拽
     try{ grip.setPointerCapture(e.pointerId); }catch(_){}
     dragging = true;
     startX = e.clientX; startW = curW(); pending = startW;
+    if(startW >= 120) lastNormalW = Math.round(startW);
     // 拖拽期间关掉一切过渡：每帧写入的都直接是终值，所以没有跟随迟滞，
     // 也不会被缓动在目标值附近来回过冲——这就是"零延迟且不摇晃"。
     root.classList.add('side-resizing');
@@ -4082,7 +5096,9 @@ function likeAct(btn){
   grip.addEventListener('pointermove', e => {
     if(!dragging) return;
     let w = startW + (e.clientX - startX);
-    if(w < MINW) w = MINW;
+    // 贴边形态可一路拖到 48px 收缩；非贴边形态下限仍是常规 168px，永远收不起来
+    const min = canCollapseSide() ? MINW_DOCK : MINW_NORMAL;
+    if(w < min) w = min;
     if(w > MAXW) w = MAXW;
     pending = Math.round(w);        // 取整：抹掉亚像素抖动，是不摇晃的另一半
     if(!raf) raf = requestAnimationFrame(paint);
@@ -4093,16 +5109,24 @@ function likeAct(btn){
     dragging = false;
     if(raf){ cancelAnimationFrame(raf); raf = 0; }
     grip.classList.remove('on');
+    root.classList.remove('side-resizing');
+    root.classList.add('side-snap');
+    clearTimeout(snapT);
+    snapT = setTimeout(() => root.classList.remove('side-snap'), 460);
+
+    // 只有贴边形态才允许收缩，且必须真的拖进窄条区间才触发
+    if(canCollapseSide() && pending < 110){
+      root.style.setProperty('--side-w', lastNormalW + 'px');  // 记下展开后要回到的宽度
+      setSideMini(true);                                      // 宽度由 dockCollapse 锁成 48px
+      return;                                                 // 窄条宽度不写入持久化
+    }
     let best = SNAP[0];
     for(let i = 0; i < SNAP.length; i++)
       if(Math.abs(SNAP[i] - pending) < Math.abs(best - pending)) best = SNAP[i];
     // 落位：只在松手这一瞬间启用欠阻尼回弹，干脆地弹到位
-    root.classList.remove('side-resizing');
-    root.classList.add('side-snap');
     root.style.setProperty('--side-w', best + 'px');
+    setSideMini(false);
     try{ localStorage.setItem('qd-side-w', String(best)); }catch(_){}
-    clearTimeout(snapT);
-    snapT = setTimeout(() => root.classList.remove('side-snap'), 460);
   }
   grip.addEventListener('pointerup', finish);
   grip.addEventListener('pointercancel', finish);
@@ -4129,6 +5153,500 @@ function _startBlurPoll(){
   // 慢变化效果完全够用，桥调用降到每秒 4 次。
   _blurTimer = setInterval(_pollDragBlur, 250);
 }
+</script>
+
+<!-- ========== 右侧可折叠抽屉：浏览器（侧边浏览）+ 文档查看器（侧边看文档） ========== -->
+<style id="sidePanelStyle">
+.side-tab{
+  position:fixed; right:0; top:70px;
+  z-index:62; display:flex; align-items:center; justify-content:center;
+  width:22px; height:56px; padding:0; cursor:pointer;
+  background:var(--bg-elev); color:var(--txt);
+  border:1px solid var(--border); border-right:none;
+  border-radius:11px 0 0 11px; box-shadow:var(--sh-2);
+  font-size:14px; line-height:1;
+  transition:right .30s var(--ease-out), background .15s;
+}
+.side-tab:hover{ background:var(--bg-panel); color:var(--me1); }
+.side-tab.open{ right:min(440px,46vw); }
+.side-tab .st-arrow{ display:block; transition:transform .2s; }
+.side-tab.open .st-arrow{ transform:rotate(180deg); }
+.side-panel{
+  position:fixed; right:0; top:0; bottom:0; z-index:60;
+  width:min(440px,46vw); display:flex; flex-direction:column;
+  background:var(--modal-bg); backdrop-filter:blur(18px) saturate(140%);
+  -webkit-backdrop-filter:blur(18px) saturate(140%);
+  border-left:1px solid var(--border-strong); box-shadow:var(--sh-3);
+  transform:translateX(101%); visibility:hidden;
+  transition:transform .30s var(--ease-out), visibility 0s linear .30s;
+}
+.side-panel.open{ transform:translateX(0); visibility:visible; transition:transform .30s var(--ease-out); }
+.side-panel .sp-head{ display:flex; align-items:center; gap:8px; padding:10px 12px; border-bottom:1px solid var(--border); }
+.side-panel .sp-tabs{ display:flex; gap:6px; }
+.side-panel .sp-tab{
+  border:1px solid var(--border); background:transparent; color:var(--sub);
+  padding:5px 12px; border-radius:999px; font-size:12px; cursor:pointer;
+}
+.side-panel .sp-tab.on{ background:var(--me-grad); color:var(--me-txt); border-color:transparent; font-weight:600; }
+.side-panel .sp-close{
+  margin-left:auto; border:none; background:transparent; color:var(--sub);
+  font-size:18px; cursor:pointer; width:28px; height:28px; border-radius:8px;
+}
+.side-panel .sp-close:hover{ background:var(--bg-elev); color:var(--txt); }
+.side-panel .sp-body{ flex:1; min-height:0; display:none; flex-direction:column; }
+.side-panel .sp-body.on{ display:flex; }
+.sp-addr{ display:flex; gap:6px; padding:10px 12px; border-bottom:1px solid var(--border); }
+.sp-addr input{
+  flex:1; min-width:0; background:var(--bg-input); color:var(--txt);
+  border:1px solid var(--border); border-radius:9px; padding:7px 10px; font-size:12.5px;
+}
+.sp-addr button{
+  border:1px solid var(--border); background:var(--bg-elev); color:var(--txt);
+  border-radius:9px; padding:0 12px; font-size:12.5px; cursor:pointer;
+}
+.sp-browser{ flex:1; min-height:0; border:none; background:#fff; width:100%; }
+.sp-doc{ flex:1; min-height:0; overflow:auto; padding:14px 16px; color:var(--txt); }
+.sp-doc .doc-title{ font-size:15px; font-weight:700; word-break:break-all; }
+.sp-doc .doc-meta{ font-size:11.5px; color:var(--sub); margin:4px 0 12px; }
+.sp-doc .doc-actions{ margin:8px 0 14px; }
+.sp-doc .doc-actions button{
+  border:1px solid var(--border); background:var(--bg-elev); color:var(--txt);
+  border-radius:9px; padding:6px 12px; font-size:12.5px; cursor:pointer;
+}
+.sp-doc .doc-actions button:hover{ background:var(--bg-panel); }
+.sp-doc pre.doc-text{ white-space:pre-wrap; word-break:break-word; font-size:13px; line-height:1.6;
+  background:var(--bg-input); border:1px solid var(--border); border-radius:10px; padding:12px; }
+.sp-doc .doc-preview h1,.sp-doc .doc-preview h2,.sp-doc .doc-preview h3{ color:var(--txt); margin:14px 0 6px; }
+.sp-doc .doc-preview p{ line-height:1.7; margin:6px 0; color:var(--txt); }
+.sp-doc .doc-preview .doc-sheet{ font-size:13px; color:var(--me2); margin-top:18px; }
+.sp-doc .doc-preview .doc-slide{ border-left:2px solid var(--me1); padding-left:10px; margin:6px 0 14px; }
+.sp-doc table.doc-table{ border-collapse:collapse; width:100%; margin:8px 0; font-size:12.5px; }
+.sp-doc table.doc-table td{ border:1px solid var(--border); padding:5px 8px; vertical-align:top; color:var(--txt); max-width:280px; }
+.sp-doc .doc-empty{ color:var(--sub); font-size:13px; padding:20px 4px; }
+.sp-doc .doc-err{ color:var(--danger); font-size:13px; }
+.file-link,.url-link{ color:var(--me2); cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+.file-link:hover,.url-link:hover{ color:var(--me1); }
+</style>
+
+<button id="sideTab" class="side-tab" title="拉出 / 收起右侧栏" aria-label="拉出或收起右侧栏" onclick="toggleSidePanel()"><span class="st-arrow">‹</span></button>
+<aside id="sidePanel" class="side-panel" aria-hidden="true">
+  <div class="sp-head">
+    <div class="sp-tabs">
+      <button class="sp-tab on" id="spTabBrowser" onclick="switchSideTab('browser')">浏览器</button>
+      <button class="sp-tab" id="spTabDoc" onclick="switchSideTab('doc')">文档</button>
+    </div>
+    <button class="sp-close" title="收起" onclick="toggleSidePanel(false)">×</button>
+  </div>
+  <div class="sp-body on" id="spBrowser">
+    <div class="sp-addr">
+      <input id="spAddr" placeholder="输入网址或搜索词，回车打开" onkeydown="if(event.key==='Enter'){event.preventDefault();sideAddrGo();}">
+      <button onclick="sideAddrGo()">打开</button>
+    </div>
+    <iframe class="sp-browser" id="spBrowserFrame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"></iframe>
+  </div>
+  <div class="sp-body" id="spDoc">
+    <div class="sp-doc" id="spDocView">
+      <div class="doc-empty">点开对话里 GenOffice / docgen 生成的文档路径，即可在这里预览；也可把文档路径粘贴进来打开。</div>
+    </div>
+  </div>
+</aside>
+
+<script>
+/* ---------- 右侧抽屉：浏览器 + 文档查看器 ---------- */
+function toggleSidePanel(force){
+  const p = document.getElementById('sidePanel');
+  if(!p) return;
+  const open = force === undefined ? !p.classList.contains('open') : !!force;
+  p.classList.toggle('open', open);
+  p.setAttribute('aria-hidden', open ? 'false' : 'true');
+  const tab = document.getElementById('sideTab');
+  if(tab){
+    tab.classList.toggle('open', open);
+    tab.title = open ? '收起右侧栏' : '拉出右侧栏';
+  }
+}
+/* 把手可拖拽：向左拖过阈值拉出，向右拖过阈值收回 */
+(function(){
+  let drag=null;
+  const tab=document.getElementById('sideTab');
+  if(!tab) return;
+  tab.addEventListener('pointerdown',e=>{
+    drag={x:e.clientX, moved:false};
+    try{ tab.setPointerCapture(e.pointerId); }catch(err){}
+  });
+  tab.addEventListener('pointermove',e=>{
+    if(!drag) return;
+    const dx=e.clientX-drag.x;
+    if(Math.abs(dx)>6) drag.moved=true;
+  });
+  tab.addEventListener('pointerup',e=>{
+    if(!drag){ return; }
+    const dx=e.clientX-drag.x, moved=drag.moved; drag=null;
+    const p=document.getElementById('sidePanel');
+    const isOpen=p&&p.classList.contains('open');
+    if(!moved){ toggleSidePanel(); return; }        // 未拖动=点击切换
+    if(!isOpen && dx < -24) toggleSidePanel(true);   // 收起态向左拉→展开
+    else if(isOpen && dx > 24) toggleSidePanel(false); // 展开态向右推→收起
+  });
+})();
+function switchSideTab(tab){
+  document.getElementById('spTabBrowser').classList.toggle('on', tab === 'browser');
+  document.getElementById('spTabDoc').classList.toggle('on', tab === 'doc');
+  document.getElementById('spBrowser').classList.toggle('on', tab === 'browser');
+  document.getElementById('spDoc').classList.toggle('on', tab === 'doc');
+}
+function _normUrl(q){
+  q = (q || '').trim();
+  if(!q) return '';
+  if(/^https?:\/\//i.test(q)) return q;
+  if(/^[\w.-]+\.[a-zA-Z]{2,}(?:[/:?#]\S*)?$/.test(q)) return 'https://' + q;
+  return 'https://www.bing.com/search?q=' + encodeURIComponent(q);
+}
+function openSideBrowser(urlOrQuery){
+  const url = _normUrl(urlOrQuery);
+  if(!url) return;
+  switchSideTab('browser');
+  toggleSidePanel(true);
+  const f = document.getElementById('spBrowserFrame');
+  const addr = document.getElementById('spAddr');
+  if(addr && addr.value !== url) addr.value = url;
+  f.src = url;
+}
+function sideAddrGo(){
+  const inp = document.getElementById('spAddr');
+  const q = (inp.value || '').trim();
+  if(q) openSideBrowser(q);
+}
+function _attr(s){ return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;'); }
+async function openSideDocument(path){
+  if(!path) return;
+  switchSideTab('doc');
+  toggleSidePanel(true);
+  const view = document.getElementById('spDocView');
+  view.innerHTML = '<div class="doc-empty">加载中…</div>';
+  try{
+    const r = await pywebview.api.open_document(path);
+    if(!r || !r.ok){ view.innerHTML = '<div class="doc-err">无法打开：' + esc(r && r.error || '未知错误') + '</div>'; return; }
+    let html = '<div class="doc-title">' + esc(r.name) + '</div>'
+      + '<div class="doc-meta">' + esc(r.ext) + ' · '
+      + (r.size >= 1048576 ? (r.size/1048576).toFixed(1) + ' MB' : (r.size/1024).toFixed(1) + ' KB') + '</div>'
+      + '<div class="doc-actions"><button class="doc-open-btn" data-fp="' + _attr(path) + '">用系统程序打开</button></div>';
+    if(r.kind === 'text'){
+      html += '<pre class="doc-text">' + esc(r.text || '') + '</pre>';
+    } else if(r.kind === 'pdf'){
+      html += '<iframe class="sp-browser" style="flex:1;min-height:60vh;border:none;border-radius:10px" src="' + r.data_url + '"></iframe>';
+    } else if(r.kind === 'office'){
+      html += '<div class="doc-preview">' + r.html + '</div>';
+    } else if(r.kind === 'error'){
+      html += '<div class="doc-err">预览失败：' + esc(r.error || '') + '</div>';
+    } else {
+      html += '<div class="doc-empty">暂不支持预览此类型，请用「用系统程序打开」。</div>';
+    }
+    view.innerHTML = html;
+  }catch(e){ view.innerHTML = '<div class="doc-err">打开失败：' + esc(String(e && e.message || e)) + '</div>'; }
+}
+/* 把气泡里的本地文档路径 / 网址变成可点击：点路径在面板看文档，点网址在面板开浏览器 */
+function _linkify(root){
+  if(!root) return;
+  const re = /(?:[A-Za-z]:\\[^\s<>"|]+)|(?:https?:\/\/[^\s<>"|\]]+)/g;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+  const hits = [];
+  let n;
+  while((n = walker.nextNode())){
+    if(n.parentNode && n.parentNode.closest && n.parentNode.closest('a,.file-link,.url-link,pre,code')) continue;
+    if(re.test(n.nodeValue)) hits.push(n);
+  }
+  hits.forEach(function(tn){
+    const s = tn.nodeValue;
+    const frag = document.createDocumentFragment();
+    let last = 0; re.lastIndex = 0; let m;
+    while((m = re.exec(s))){
+      if(m.index > last) frag.appendChild(document.createTextNode(s.slice(last, m.index)));
+      const tok = m[0];
+      const span = document.createElement('span');
+      if(/^[A-Za-z]:\\/i.test(tok) || /\.(docx?|xlsx?|pptx?|pdf|txt|md|json|csv|html?)$/i.test(tok)){
+        span.className = 'file-link'; span.textContent = tok; span.setAttribute('data-fp', tok);
+      } else {
+        span.className = 'url-link'; span.textContent = tok; span.setAttribute('data-url', tok);
+      }
+      frag.appendChild(span);
+      last = re.lastIndex;
+    }
+    if(last < s.length) frag.appendChild(document.createTextNode(s.slice(last)));
+    tn.parentNode.replaceChild(frag, tn);
+  });
+}
+document.addEventListener('click', function(e){
+  const fl = e.target.closest && e.target.closest('.file-link');
+  if(fl){ e.preventDefault(); openSideDocument(fl.getAttribute('data-fp')); return; }
+  const ul = e.target.closest && e.target.closest('.url-link');
+  if(ul){ e.preventDefault(); openSideBrowser(ul.getAttribute('data-url')); return; }
+  const ob = e.target.closest && e.target.closest('.doc-open-btn');
+  if(ob){ e.preventDefault(); pywebview.api.open_system_file(ob.getAttribute('data-fp')); }
+});
+</script>
+
+<!-- ===== UX 改造：行式思考/工具条目 + 复制追问 + 更多菜单 + 搜索建议 ===== -->
+<div id="traceTip"></div>
+<div id="traceModal"><div class="tm-card">
+  <div class="tm-head"><span class="tm-title" id="tmTitle"></span><button class="tm-x" onclick="closeTraceModal()" title="关闭">✕</button></div>
+  <div class="tm-body" id="tmBody"></div>
+</div></div>
+<button id="selAsk">💬 就选中的提问</button>
+<div id="toast"></div>
+<script id="uxRevampJs">
+(function(){
+  'use strict';
+  function E(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function RId(id){ return document.getElementById(id); }
+
+  /* ---------- 行式 trace 条目：思考 / 工具调用 ---------- */
+  function newTrace(icon, summary, meta){
+    const row=document.createElement('div');
+    row.className='trace-row';
+    row._d={icon:icon, summary:summary, meta:meta||'', sections:[]};
+    row.innerHTML='<span class="tr-ico">'+icon+'</span>'
+      +'<span class="tr-sum">'+E(summary)+'</span>'
+      +(meta?'<span class="tr-meta">'+E(meta)+'</span>':'')
+      +'<span class="tr-state"></span><span class="tr-caret">⌄</span>';
+    const b=window._curBubble;
+    if(b&&b.parentNode) b.parentNode.insertBefore(row,b); else RId('msgs').appendChild(row);
+    row.addEventListener('mouseenter',()=>showTip(row));
+    row.addEventListener('mouseleave',hideTip);
+    row.addEventListener('click',()=>openTrace(row));
+    try{ scrollEnd(); }catch(e){}
+    return row;
+  }
+  function addSec(row,label,text,code){
+    row._d.sections.push({label:label,text:String(text==null?'':text),code:!!code});
+  }
+  function setState(row,text,cls){
+    const el=row.querySelector('.tr-state');
+    if(el){ el.textContent=text; el.className='tr-state'+(cls?' '+cls:''); }
+  }
+  function detailHTML(d,brief){
+    if(!d.sections.length) return '<div class="td-text">（无详细内容）</div>';
+    return d.sections.map(s=>{
+      let t=s.text;
+      if(brief && t.length>600) t=t.slice(0,600)+'\n…（悬停仅预览，点击查看完整内容）';
+      return '<div class="td-label">'+E(s.label)+'</div>'
+        +(s.code?'<pre class="td-pre">'+E(t)+'</pre>':'<div class="td-text">'+E(t)+'</div>');
+    }).join('');
+  }
+  function showTip(row){
+    const tip=RId('traceTip');
+    tip.innerHTML=detailHTML(row._d,true);
+    tip.classList.add('show');
+    const r=row.getBoundingClientRect();
+    let left=r.left, top=r.bottom+6;
+    const tw=tip.offsetWidth, th=tip.offsetHeight;
+    if(left+tw>window.innerWidth-12) left=window.innerWidth-tw-12;
+    if(left<12) left=12;
+    if(top+th>window.innerHeight-12) top=Math.max(12, r.top-th-6);
+    tip.style.left=left+'px'; tip.style.top=top+'px';
+  }
+  function hideTip(){ const t=RId('traceTip'); if(t) t.classList.remove('show'); }
+  window.openTrace=function(row){
+    hideTip();
+    const d=row._d;
+    RId('tmTitle').textContent=d.icon+' '+d.summary;
+    RId('tmBody').innerHTML=detailHTML(d,false);
+    RId('traceModal').classList.add('show');
+  };
+  window.closeTraceModal=function(){ RId('traceModal').classList.remove('show'); };
+  RId('traceModal').addEventListener('click',e=>{ if(e.target.id==='traceModal') closeTraceModal(); });
+
+  /* ---------- 覆盖回调：思考 ---------- */
+  window.__onThinking=function(chunk){
+    if(!window._thinkRow || !window._thinkRow.isConnected){
+      window._thinkRow=newTrace('💭','深度思考中…','');
+      addSec(window._thinkRow,'思考过程','',false);
+    }
+    const row=window._thinkRow;
+    const sec=row._d.sections[0];
+    sec.text+=chunk;
+    row.querySelector('.tr-sum').textContent='思考了 '+sec.text.length+' 字';
+    window._thinkTok=(window._thinkTok||0)+(typeof estTokens==='function'?estTokens(chunk):1);
+    if(row.scrollIntoView) row.scrollIntoView({block:'nearest'});
+  };
+  window._collapseThink=function(){
+    const row=window._thinkRow; window._thinkRow=null;
+    if(!row||!row.isConnected) return;
+    const n=(row._d.sections[0]?row._d.sections[0].text:'').length;
+    if(!n){ row.remove(); return; }
+    row.querySelector('.tr-sum').textContent='深度思考 · '+n+' 字';
+    setState(row,'完成','ok');
+  };
+
+  /* ---------- 覆盖回调：工具调用（含改动/结果内容） ---------- */
+  window.__onToolStart=function(p){
+    const eh=RId('emptyHint'); if(eh) eh.remove();
+    const label=(typeof toolLabel==='function')?toolLabel(p.name,p.args):p.name;
+    const row=newTrace('🔧','调用 · '+label,'第 '+p.round+' 轮');
+    let argsLine='（无参数）';
+    if(p.args&&Object.keys(p.args).length){
+      const a=Object.assign({},p.args);
+      if(typeof a.code==='string'&&a.code.length>400) a.code=a.code.slice(0,400)+'\n…（共 '+a.code.length+' 字符）';
+      if(typeof a.text==='string'&&a.text.length>200) a.text=a.text.slice(0,200)+'…';
+      try{ argsLine=JSON.stringify(a,null,1); }catch(e){ argsLine=String(a); }
+    }
+    addSec(row,'调用参数',argsLine,true);
+    setState(row,'运行中','run');
+    (window.__toolQueue=window.__toolQueue||[]).push(row);
+  };
+  window.__onToolEnd=function(p){
+    const row=(window.__toolQueue||[]).shift();
+    if(!row) return;
+    setState(row,p.ok?'完成':'失败',p.ok?'ok':'err');
+    let res=p.result||'';
+    if(res.length>1500) res=res.slice(0,1500)+'\n…（结果过长已截断，点击展开查看完整）';
+    addSec(row,p.ok?'返回结果 · 含改动':'错误信息',res,true);
+  };
+  window.__onModelCall=function(p){
+    const row=newTrace('🧠','调用模型 · '+(p.model||'默认'),'第 '+p.round+' 轮');
+    setState(row,'完成','ok');
+  };
+  window._newBook=function(){ return null; };
+  window._collapseBook=function(){};
+
+  /* ---------- Bug1：复制文本 + 就内容追问 ---------- */
+  function toast(msg){
+    const el=RId('toast'); el.textContent=msg; el.classList.add('show');
+    clearTimeout(window._toastT); window._toastT=setTimeout(()=>el.classList.remove('show'),1800);
+  }
+  function fallbackCopy(t){
+    const ta=document.createElement('textarea'); ta.value=t; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); toast('已复制'); }catch(e){ toast('复制失败，请手动选择'); }
+    ta.remove();
+  }
+  function copyText(t){
+    t=t||'';
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(t).then(()=>toast('已复制')).catch(()=>fallbackCopy(t));
+    } else fallbackCopy(t);
+  }
+  function askAbout(t){
+    t=(t||'').trim(); if(!t) return;
+    const inp=RId('input'); if(!inp) return;
+    const quote=t.length>600? t.slice(0,600)+'…':t;
+    inp.value='请就下面这段内容继续：\n“'+quote+'”\n\n';
+    inp.focus(); inp.setSelectionRange(inp.value.length,inp.value.length);
+    toast('已填入输入框，可直接追问');
+  }
+  window._addMsgActs=function(bubble){
+    const host=bubble&&bubble.parentElement;
+    if(!host||!host.classList.contains('msg')||host.querySelector('.msg-acts')) return;
+    const isAI=host.classList.contains('ai');
+    const row=document.createElement('div'); row.className='msg-acts';
+    row.innerHTML=
+      '<button class="act-x act-copy" title="复制文本" aria-label="复制"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>'
+      +'<button class="act-x act-ask" title="就这条回复提问"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button>'
+      +(isAI?'<button class="act-like" onclick="likeAct(this)" aria-label="点赞" title="点赞"><span class="burst"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3zM7 10l4.3-7.2a1.7 1.7 0 0 1 3 1.3L13.6 9h4.8a2 2 0 0 1 2 2.4l-1.2 6.6A2 2 0 0 1 17.2 19.6H7"/></svg></button>':'');
+    row.querySelector('.act-copy').onclick=()=>copyText(bubble.innerText);
+    row.querySelector('.act-ask').onclick=()=>askAbout(bubble.innerText);
+    host.appendChild(row);
+  };
+  /* 选中文本 → 浮出「就选中的提问」 */
+  const selAsk=RId('selAsk');
+  document.addEventListener('mouseup',()=>{
+    setTimeout(()=>{
+      const sel=window.getSelection();
+      const t=sel?String(sel).trim():'';
+      if(!t||t.length<2||!sel.rangeCount){ selAsk.classList.remove('show'); return; }
+      let node=sel.getRangeAt(0).commonAncestorContainer;
+      if(node.nodeType!==1) node=node.parentElement;
+      if(!node||!node.closest||!node.closest('.bubble')){ selAsk.classList.remove('show'); return; }
+      const r=sel.getRangeAt(0).getBoundingClientRect();
+      selAsk.style.left=Math.max(12,Math.min(window.innerWidth-140,r.left+r.width/2))+'px';
+      selAsk.style.top=Math.max(30,r.top-6)+'px';
+      selAsk.classList.add('show');
+      selAsk.onclick=()=>{ askAbout(t); selAsk.classList.remove('show'); try{ sel.removeAllRanges(); }catch(e){} };
+    },10);
+  });
+  document.addEventListener('mousedown',e=>{
+    if(!e.target.closest||!e.target.closest('#selAsk')) selAsk.classList.remove('show');
+  });
+
+  /* ---------- 右上「更多」菜单 + 面板快捷 ---------- */
+  window.toggleMoreMenu=function(e){
+    if(e) e.stopPropagation();
+    const m=RId('morePop');
+    const open=!m.classList.contains('show');
+    m.classList.toggle('show',open);
+    RId('moreBtn').classList.toggle('on',open);
+  };
+  document.addEventListener('click',e=>{
+    if(e.target.closest&&(e.target.closest('#morePop')||e.target.closest('#moreBtn'))) return;
+    const m=RId('morePop');
+    if(m&&m.classList.contains('show')){ m.classList.remove('show'); RId('moreBtn').classList.remove('on'); }
+  });
+  window.moreExport=function(){
+    RId('morePop').classList.remove('show'); RId('moreBtn').classList.remove('on');
+    if(typeof exportConv==='function') exportConv();
+  };
+  window.quickPanel=function(tab){
+    const p=RId('sidePanel');
+    const tabEl=RId(tab==='browser'?'spTabBrowser':'spTabDoc');
+    const same=tabEl&&tabEl.classList.contains('on');
+    if(p.classList.contains('open')&&same){ toggleSidePanel(false); return; }
+    if(typeof switchSideTab==='function') switchSideTab(tab);
+    toggleSidePanel(true);
+    if(tab==='browser'){
+      const f=RId('spBrowserFrame');
+      if(f&&(!f.src||f.src==='about:blank')) f.src='https://www.bing.com';
+    }
+  };
+  window.moreOpenPanel=function(tab){
+    RId('morePop').classList.remove('show'); RId('moreBtn').classList.remove('on');
+    quickPanel(tab);
+  };
+
+  /* ---------- 搜索框：输入即检索当前对话 + 回车正常搜索 ---------- */
+  (function(){
+    const inp=RId('addrInput'), bar=RId('addrBar');
+    if(!inp||!bar) return;
+    const box=document.createElement('div'); box.className='search-sug'; box.id='searchSug';
+    bar.appendChild(box);
+    function bubbles(){ return Array.from(document.querySelectorAll('#msgs .msg .bubble')); }
+    function render(q){
+      q=(q||'').trim();
+      if(!q){ box.classList.remove('show'); return; }
+      const low=q.toLowerCase(), hits=[];
+      bubbles().forEach(b=>{
+        const t=b.innerText||''; const idx=t.toLowerCase().indexOf(low);
+        if(idx>=0){
+          const s=Math.max(0,idx-18), e=Math.min(t.length,idx+q.length+42);
+          hits.push({b:b, frag:(s>0?'…':'')+t.slice(s,e)+(e<t.length?'…':'')});
+        }
+      });
+      if(!hits.length){ box.innerHTML='<div class="sug-empty">当前对话没有匹配“'+E(q)+'”的内容</div>'; box.classList.add('show'); return; }
+      const re=new RegExp('('+q.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','ig');
+      box.innerHTML=hits.slice(0,8).map((h,i)=>
+        '<div class="su-item" data-i="'+i+'"><span class="su-ico">🔎</span><span class="su-tx">'+E(h.frag).replace(re,'<b>$1</b>')+'</span></div>'
+      ).join('');
+      box.classList.add('show');
+      box.querySelectorAll('.su-item').forEach(el=>{
+        el.onclick=()=>{
+          const h=hits[+el.getAttribute('data-i')];
+          document.querySelectorAll('.msg-hit').forEach(x=>x.classList.remove('msg-hit'));
+          const host=h.b.closest('.msg');
+          if(host){ host.classList.add('msg-hit'); host.scrollIntoView({block:'center',behavior:'smooth'});
+                    setTimeout(()=>host.classList.remove('msg-hit'),2600); }
+          box.classList.remove('show');
+        };
+      });
+    }
+    inp.addEventListener('input',()=>render(inp.value));
+    inp.addEventListener('focus',()=>{ if(inp.value.trim()) render(inp.value); });
+    inp.addEventListener('blur',()=>setTimeout(()=>box.classList.remove('show'),200));
+  })();
+
+  /* Esc 关闭浮层 / 窗口 */
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'){ closeTraceModal(); hideTip(); }
+  });
+})();
 </script>
 
 </body>

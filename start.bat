@@ -8,5 +8,5 @@ for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%
 if not defined PY set "PY=python"
 rem Kill stale agent processes before starting (avoid running an old instance)
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0kill_old.ps1" >nul 2>&1
-"%PY%" -m agent.app
+"%PY%" "%~dp0bootstrap.py" --gui
 if errorlevel 1 pause

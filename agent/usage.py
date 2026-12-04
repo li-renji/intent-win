@@ -13,6 +13,7 @@ Agent 与工作台通过本体内 JSON 解耦，不需要进程间通信：
   page  —— 内置 Chromium 带登录态读控制台页面（半精确，页面改版会失效）
   local —— 本机累计每次调用 token（精确的是"已用"，不是"剩余"）
 """
+import hashlib
 import html
 import json
 import os
@@ -23,7 +24,9 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WB = os.path.join(ROOT, "workbench")
@@ -32,11 +35,17 @@ PROVIDERS_TPL = os.path.join(WB, "providers.example.json")
 FREE_TIERS = os.path.join(WB, "free_tiers.json")
 USAGE = os.path.join(WB, "usage.json")
 REPORT = os.path.join(WB, "quota_report.json")
+QUOTA_CACHE = os.path.join(WB, "quota_cache.json")
 QDAI = os.path.join(ROOT, "配置.qdai")
 
 _LOCK = threading.RLock()
 _PROBE_CACHE = {}          # id -> (ts, result)
 PROBE_TTL = 60.0
+
+# 滚动窗口：商汤等 Token Plan 用 5 小时 / 7 天双滚动配额，没有「账户余额」概念。
+# 没有厂商余额接口时，用逐次真实调用日志算窗口内用量（社区 QuotaBar 同款做法）。
+WINDOW_5H = 5 * 3600
+WINDOW_7D = 7 * 86400
 
 
 # --------------------------------------------------------------------------- #
@@ -184,6 +193,18 @@ def record(usage, provider_id="main", model="", estimated=False):
         if estimated:
             pr["estimated"] += 1
         d["model"] = model or d.get("model", "")
+        # 逐次事件日志：5h / 7d 滚动窗口计量的唯一数据源。
+        # 只保留最近 7 天、最多 4000 条，文件不会无限增长；老的 usage.json
+        # 没有这个字段时从空开始，历史按天聚合数据完全不受影响。
+        try:
+            evs = db.setdefault("events", [])
+            evs.append({"ts": int(time.time()), "p": p, "c": c,
+                        "provider": provider_id, "model": model or ""})
+            cutoff = time.time() - WINDOW_7D - 3600
+            if evs[0].get("ts", 0) < cutoff or len(evs) > 4000:
+                db["events"] = [e for e in evs if e.get("ts", 0) >= cutoff][-4000:]
+        except Exception:
+            pass
         db["updated"] = int(time.time())
         try:
             _write(USAGE, db)
@@ -224,6 +245,154 @@ def usage_summary(days=7):
 
 
 # --------------------------------------------------------------------------- #
+# 滚动窗口计量：没有厂商余额接口时，照样给出自动更新的真实额度数字。
+#
+# 依据：Coding Quota Bar / QuotaBar 对 Z.ai、MiniMax、OpenCode Go 这类
+# 「只有 5h / 周滚动配额、没有账户余额」的平台，就是直接展示窗口内真实
+# 用量与重置倒计时。数据来自每次调用响应体里的 usage，不依赖任何接口，
+# 也绝不会凭空编造一个「剩余 X」。
+# --------------------------------------------------------------------------- #
+def quota_windows(now=None):
+    """按逐次真实调用日志，算 5 小时 / 7 天滚动窗口内的 token 与请求数。"""
+    now = float(now or time.time())
+    db = _read(USAGE, {"days": {}})
+    evs = [e for e in (db.get("events") or []) if isinstance(e, dict)]
+    out = {}
+    for label, span in (("w5h", WINDOW_5H), ("w7d", WINDOW_7D)):
+        inside = [e for e in evs
+                  if 0 <= now - float(e.get("ts") or 0) <= span]
+        oldest = min((float(e.get("ts") or now) for e in inside), default=None)
+        rel = (oldest + span) if oldest is not None else None
+        out[label] = {
+            "tokens": sum(int(e.get("p") or 0) + int(e.get("c") or 0)
+                          for e in inside),
+            "requests": len(inside),
+            "span": span,
+            "release_at": int(rel) if rel is not None else None,
+            "release_in": max(0, int(rel - now)) if rel is not None else None,
+        }
+    out["events"] = len(evs)
+    out["has_events"] = bool(evs)
+    out["since"] = int(min(float(e.get("ts") or now) for e in evs)) if evs else None
+    out["source"] = "local"
+    return out
+
+
+def _flatten_numeric(obj, prefix, out, depth=0):
+    """收集 JSON 里所有数值叶子，路径形如 balance_infos.0.total_balance。"""
+    if depth > 6 or len(out) >= 200:
+        return
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            p = (prefix + "." + str(k)) if prefix else str(k)
+            if isinstance(v, (dict, list)):
+                _flatten_numeric(v, p, out, depth + 1)
+            elif isinstance(v, bool):
+                continue
+            elif isinstance(v, (int, float)):
+                out[p] = float(v)
+            elif isinstance(v, str):
+                s = v.strip().replace(",", "")
+                if re.fullmatch(r"-?\d+(?:\.\d+)?", s):
+                    out[p] = float(s)
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj[:12]):
+            _flatten_numeric(v, "%s.%d" % (prefix, i), out, depth + 1)
+
+
+_BAL_PREFER = ("remaining_quota", "remaining", "remain", "total_available",
+               "available_credits", "grant_balance", "total_balance", "balance",
+               "available", "left_quota", "left", "quota", "remain_quota")
+_BAL_SECOND = ("total_credits", "hard_limit_usd", "credits", "credit",
+               "points", "point")
+# 这些是「已用 / 上限 / 单位 / 计数」，不是余额，别拿来冒充
+_BAL_SKIP = ("used_quota", "total_usage", "usage", "request_count",
+             "quota_per_unit", "created", "expires_at", "expire", "id",
+             "count", "limit", "used", "spend", "cost", "rate", "timestamp")
+
+
+def _unit_of(path):
+    p = str(path or "").lower()
+    if "usd" in p or "dollar" in p or "billing" in p:
+        return "USD"
+    if "cny" in p or "rmb" in p or "yuan" in p:
+        return "CNY"
+    if "credit" in p or "point" in p or "quota" in p:
+        return "积分"
+    if "balance" in p:
+        return "余额"
+    return "token"
+
+
+def _interpret_balance(data, calibration=0.0):
+    """从任意厂商/中转面板响应里解析剩余额度。
+
+    社区 dsh-balance / dsh-provider-quote 的做法：不写死某一家 schema，
+    按字段名优先级自适应提取；OpenAI billing 与 OpenRouter 需要两字段相减。
+    解析不出来就返回 None，绝不猜一个数字。
+    """
+    if not isinstance(data, dict):
+        return None
+    flat = {}
+    _flatten_numeric(data, "", flat)
+    if not flat:
+        return None
+
+    def leaf(p):
+        return p.rsplit(".", 1)[-1].lower()
+
+    def find(name):
+        for p, v in flat.items():
+            if leaf(p) == name:
+                return p, v
+        return None, None
+
+    def clean(v):
+        # New API 用 100000000 表示「无限额度」，不是余额
+        return v is not None and 0 <= v < 1e14 and v not in (100000000.0, 1e8)
+
+    # 1) OpenAI 系 billing：总额度 − 已用（美分）
+    hp, hard = find("hard_limit_usd")
+    up, used = find("total_usage")
+    if clean(hard) and hard > 0:
+        rem = hard - (used / 100.0 if used else 0.0)
+        return {"remaining": round(max(0.0, rem), 4), "unit": "USD",
+                "field": hp + (" - " + up + "/100" if up else ""),
+                "basis": "official" if up else "total"}
+    # 2) OpenRouter：total_credits − total_usage
+    cp, credits = find("total_credits")
+    cu, used2 = find("total_usage")
+    if clean(credits) and credits > 0 and used2 is not None:
+        return {"remaining": round(max(0.0, credits - used2), 4), "unit": "USD",
+                "field": cp + " - " + cu, "basis": "official"}
+    # 3) 通用字段，优先级递减
+    for group, basis in ((_BAL_PREFER, "official"), (_BAL_SECOND, "total")):
+        for name in group:
+            p, v = find(name)
+            if not clean(v):
+                continue
+            if v == 0 and name not in ("remaining", "balance", "total_balance"):
+                continue
+            unit = _unit_of(p)
+            # DeepSeek balance_infos 带 currency，尽量还原币种
+            try:
+                for bi in (data.get("balance_infos") or []):
+                    c = str((bi or {}).get("currency") or "").upper()
+                    if c in ("CNY", "USD"):
+                        unit = c
+                        break
+            except Exception:
+                pass
+            # one-api / new-api 的 quota 以面板 quota_per_unit 为单位，需校准
+            if name == "quota" and calibration and calibration > 0:
+                v = v / calibration
+                unit = "USD"
+            return {"remaining": round(float(v), 4), "unit": unit,
+                    "field": p, "basis": basis}
+    return None
+
+
+# --------------------------------------------------------------------------- #
 # 余额探测
 # --------------------------------------------------------------------------- #
 def _json_path(data, path):
@@ -238,6 +407,179 @@ def _json_path(data, path):
         else:
             return None
     return cur
+
+
+# --------------------------------------------------------------------------- #
+# 自动余额探测：系统自己向当前网关查询剩余额度，用户无需填任何数字。
+# 只读 GET、后台线程、结果缓存、失败静默 —— 绝不阻塞 all_usage() / 界面。
+# 换成任何提供余额接口的网关时会自动生效，不需要改配置。
+# --------------------------------------------------------------------------- #
+_AUTO_BAL = {"ts": 0.0, "running": False, "result": None, "endpoint": ""}
+_AUTO_BAL_TTL = 120.0
+_BAL_LOCK = threading.Lock()
+
+# 社区预设端点探测链（dsh-dsh-balance Preset endpoint probing /
+# dsh-provider-quote 厂商适配器 / dsh-api-meter 余额适配器 同款）：
+# 不假定某一家网关，把业界通用的余额端点挨个试，第一个能解析出数字的胜出。
+# 当前商汤网关这些端点全部 404 —— 探测链会静默降级到滚动窗口计量，
+# 但换成 DeepSeek / one-api / New API / OpenRouter 等任何有余额接口的
+# 网关时，右上角会立刻显示厂商返回的真实余额，无需改一行代码。
+_BAL_PRESETS = (
+    "{origin}/api/usage/token/",                 # New API >= 0.9 令牌额度
+    "{root}/user/balance",                       # DeepSeek / 通用中转
+    "{base}/user/balance",
+    "{origin}/dashboard/billing/credit_grants",  # CloseAI
+    "{base}/dashboard/billing/credit_grants",
+    "{base}/dashboard/billing/subscription",     # OpenAI / one-api 计费
+    "{origin}/dashboard/billing/subscription",
+    "{origin}/api/v1/credits",                   # OpenRouter
+    "{origin}/api/v1/me/quota",                  # claude-code-hub
+    "{origin}/api/user/self",                    # one-api / New API
+    "{base}/usage",                              # sub2api
+    "{origin}/v1/usage",
+    "{origin}/api/v1/quota",
+    "{base}/quota",
+)
+
+
+def _bal_opener(url):
+    """回环地址必须免代理：本机 mock/本地网关不能被 http_proxy 劫持。"""
+    host = urllib.parse.urlparse(url).hostname or ""
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener()
+
+
+def _bal_get(url, api_key, timeout=2.5):
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": "Bearer " + api_key,
+                 "Accept": "application/json",
+                 "User-Agent": "intent-quota/1.0"},
+        method="GET")
+    with _bal_opener(url).open(req, timeout=timeout) as resp:
+        raw = resp.read(16384).decode("utf-8", "ignore")
+        status = resp.status
+    try:
+        return status, json.loads(raw or "{}")
+    except Exception:
+        return status, None
+
+
+def _auto_balance_snapshot():
+    """读缓存结果（可能为 None），不触发任何网络请求。"""
+    r = _AUTO_BAL.get("result")
+    if not r:
+        r = _read(QUOTA_CACHE, None)
+        if isinstance(r, dict):
+            _AUTO_BAL["result"] = r
+    return dict(r) if isinstance(r, dict) else None
+
+
+def _auto_balance_kick(base_url, api_key, force=False):
+    """后台异步跑完整预设链：缓存命中不重探、失败 5 分钟冷却、全程不阻塞。"""
+    if not base_url or not api_key:
+        return
+    with _BAL_LOCK:
+        if _AUTO_BAL["running"]:
+            return
+        cached = _AUTO_BAL.get("result")
+        if cached is None:
+            cached = _read(QUOTA_CACHE, None)
+            if isinstance(cached, dict):
+                _AUTO_BAL["result"] = cached
+        now = time.time()
+        last = float((cached or {}).get("ts") or 0)
+        cool = _AUTO_BAL_TTL if (cached or {}).get("ok") else 300.0
+        if not force and cached and last and now - last < cool:
+            return
+        _AUTO_BAL["running"] = True
+        _AUTO_BAL["ts"] = now
+        _AUTO_BAL["endpoint"] = base_url
+
+    def work():
+        found = None
+        try:
+            parsed = urllib.parse.urlparse(base_url.rstrip("/"))
+            origin = parsed.scheme + "://" + parsed.netloc
+            root = base_url.rstrip("/")
+            if root.endswith("/v1"):
+                root = root[:-3]
+            base = base_url.rstrip("/")
+
+            # 先读面板自己的计量单位（New API 运营者可改，硬编码会差几个数量级）
+            calibration = 0.0
+            try:
+                st, sd = _bal_get(origin + "/api/status", api_key)
+                if st == 200 and isinstance(sd, dict):
+                    d = sd.get("data") if isinstance(sd.get("data"), dict) else sd
+                    calibration = float(d.get("quota_per_unit") or 0)
+            except Exception:
+                pass
+
+            urls = []
+            for tpl in _BAL_PRESETS:
+                u = tpl.format(origin=origin, root=root, base=base)
+                if u not in urls:
+                    urls.append(u)
+
+            def one(u):
+                try:
+                    return u, _bal_get(u, api_key)
+                except urllib.error.HTTPError as e:
+                    return u, (e.code, None)
+                except Exception:
+                    return u, (0, None)
+
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                results = list(ex.map(one, urls))
+            # 401/403 短路：同一把凭证，其余端点不会突然可用
+            auth_fail = any(s in (401, 403) for _, (s, _) in results)
+
+            if not auth_fail:
+                for u, (st, data) in results:
+                    if st != 200 or not isinstance(data, dict):
+                        continue
+                    # OpenAI 计费是「总额度 − 已用」两个端点，补一个 usage
+                    if "hard_limit_usd" in json.dumps(data)[:4000]:
+                        try:
+                            _, ud = _bal_get(u.replace("/subscription", "/usage"),
+                                             api_key)
+                            if isinstance(ud, dict) and "total_usage" in ud:
+                                data = dict(data)
+                                data["total_usage"] = ud["total_usage"]
+                        except Exception:
+                            pass
+                    got = _interpret_balance(data, calibration)
+                    if got:
+                        got.update({
+                            "ok": True,
+                            "endpoint": urllib.parse.urlparse(u).path,
+                            "source": "official" if got.get("basis") == "official" else "relay",
+                            "ts": int(time.time()),
+                        })
+                        found = got
+                        break
+            if not found:
+                found = {"ok": False, "ts": int(time.time()), "tried": len(urls),
+                         "reason": "网关要求登录态" if auth_fail else "网关未提供余额接口"}
+        except Exception as e:
+            found = {"ok": False, "ts": int(time.time()),
+                     "reason": type(e).__name__}
+        finally:
+            with _BAL_LOCK:
+                _AUTO_BAL["result"] = found
+                _AUTO_BAL["running"] = False
+            try:
+                _write(QUOTA_CACHE, found)
+            except Exception:
+                pass
+
+    try:
+        threading.Thread(target=work, name="intent-auto-balance", daemon=True).start()
+    except Exception:
+        with _BAL_LOCK:
+            _AUTO_BAL["running"] = False
 
 
 def _free_port():
@@ -378,7 +720,9 @@ def probe(provider, force=False):
     if not force:
         hit = _PROBE_CACHE.get(pid)
         if hit and time.time() - hit[0] < PROBE_TTL:
-            return hit[1]
+            # 必须返回副本：all_usage() 会往结果里补官方余额/窗口字段，
+            # 直接改缓存对象会让网关换掉后仍显示上一次的过期余额。
+            return dict(hit[1])
 
     mode = provider.get("mode", "local")
     out = {"id": pid, "remaining": None, "used": None, "total": None,
@@ -404,11 +748,11 @@ def probe(provider, force=False):
                 out["total"] = total
                 out["remaining"] = max(0.0, total - consumed)
                 out["status"] = "ok"
-                out["detail"] = "按你填写的套餐总量减去本机已用（估算剩余）"
+                out["detail"] = "按已存套餐总量减去本机已用（估算剩余）"
             except Exception:
                 pass
         else:
-            out["detail"] = "未填套餐总量，只显示本机已用；点编辑填总量即可算剩余"
+            out["detail"] = "系统自动统计每次调用的真实 token 用量；网关未提供余额接口"
     elif mode == "api":
         q = provider.get("query") or {}
         url = q.get("url", "")
@@ -459,22 +803,147 @@ def probe(provider, force=False):
     return out
 
 
+def _stable_id(base_url, model):
+    """配置派生行的稳定 id：按端点+模型哈希，profiles 重排不会把用量串到别的模型上。"""
+    h = hashlib.sha1(("%s|%s" % (base_url or "", model or "")).encode("utf-8")).hexdigest()
+    return "qdai-" + h[:8]
+
+
+def _vendor_of(url):
+    try:
+        return urllib.parse.urlparse(url).hostname or (url or "本机")
+    except Exception:
+        return url or "本机"
+
+
+def qdai_providers():
+    """把 配置.qdai 里的其他模型也派生成行：备用云端 profile + 本地引擎。
+
+    只读配置，**绝不写 providers.json** —— 用户手工配的额度源（官方接口 /
+    用量页 / 套餐总量）必须原样保留。当前激活的那条已由 providers.json 的
+    main 代表，这里不重复派生。
+    """
+    cfg = qdai()
+    active = (cfg.get("base_url", ""), cfg.get("model", ""))
+    rows = []
+    try:
+        profiles = json.loads(cfg.get("profiles") or "[]")
+    except Exception:
+        profiles = []
+    for p in (profiles if isinstance(profiles, list) else []):
+        if not isinstance(p, dict):
+            continue
+        base, model = p.get("base_url", ""), p.get("model", "")
+        if (base, model) == active:
+            continue
+        rows.append({
+            "id": _stable_id(base, model),
+            "name": p.get("name") or model or base,
+            "vendor": _vendor_of(base),
+            "source": "qdai-profile", "enabled": True, "tier": p.get("tier", ""),
+            "mode": "local", "budget": None, "query": {},
+            "kind": "cloud", "endpoint": base, "model": model,
+            "masked_key": _mask(p.get("api_key", "")),
+            "placeholder": "<" in base,
+            "note": "配置.qdai 里的备用模型",
+        })
+    gguf = cfg.get("local_engine_model", "")
+    if gguf:
+        rows.append({
+            "id": "local-engine",
+            "name": "本地引擎 · " + os.path.basename(gguf),
+            "vendor": "本机 llama.cpp", "source": "qdai-local", "enabled": True,
+            "tier": "free", "mode": "local", "budget": None, "query": {},
+            "kind": "local-engine", "endpoint": "127.0.0.1", "model": gguf,
+            "masked_key": "无需 Key",
+            "note": "本地推理没有额度概念：不限量，只受本机内存与速度限制",
+        })
+    return rows
+
+
+_AUTO_DETAIL = ("网关未提供余额接口；系统已自动按 5 小时 / 7 天滚动窗口统计每次调用的"
+                "真实 token 用量，实时同步，全程无需手工配置")
+
+
 def all_usage(force=False):
     p = load_providers()
+    cfg = qdai()
+    local_mode = (cfg.get("llm_mode") or "cloud").strip() == "local"
     rows = []
     for x in p.get("providers", []):
         if not x.get("enabled", True):
             continue
-        r = probe(x, force=force)
+        r = dict(probe(x, force=force))
         r["name"] = x.get("name", x.get("id"))
         r["vendor"] = x.get("vendor", "")
         r["tier"] = x.get("tier", "")
         r["budget"] = x.get("budget")
         r["note"] = x.get("note", "")
+        r["kind"] = x.get("kind", "cloud")
+        if x.get("source") == "qdai":
+            r["active"] = not local_mode
+            r["endpoint"] = cfg.get("base_url", "")
+            r["model"] = cfg.get("model", "")
+            r["masked_key"] = _mask(cfg.get("api_key", ""))
         rows.append(r)
+    have = {r["id"] for r in rows}
+    for x in qdai_providers():
+        if x["id"] in have:
+            continue
+        r = dict(probe(x, force=force))
+        for k in ("name", "vendor", "tier", "budget", "note", "kind",
+                  "endpoint", "model", "masked_key", "placeholder"):
+            if k in x:
+                r[k] = x[k]
+        r["active"] = local_mode and x["id"] == "local-engine"
+        rows.append(r)
+
+    # 取数两层，全部自动、零用户输入：
+    #   L1 完整预设端点探测链 → 网关有余额接口时拿厂商真实余额
+    #   L2 本地 5h / 7d 滚动窗口计量 → 没有接口时给真实、实时的用量数字
+    windows = quota_windows()
+    balance = None
+    try:
+        if not local_mode:
+            _auto_balance_kick(cfg.get("base_url", ""), cfg.get("api_key", ""))
+            snap = _auto_balance_snapshot()
+            if snap and snap.get("ok") and snap.get("remaining") is not None:
+                balance = snap
+                for r in rows:
+                    if r.get("id") == "main":
+                        r["remaining"] = snap["remaining"]
+                        r["unit"] = snap.get("unit", r.get("unit"))
+                        r["status"] = "ok"
+                        r["trust"] = ("official" if snap.get("source") == "official"
+                                      else "page")
+                        r["detail"] = "网关余额接口自动查询（%s · %s）" % (
+                            snap.get("endpoint", ""), snap.get("field", ""))
+    except Exception:
+        pass
+
+    for r in rows:
+        r["windows"] = windows if r.get("id") == "main" else None
+        # route() 在未开自动路由时一律把用量记到 main 名下（本地端点也是），
+        # 所以别的行「已用 0」不代表真没用过，前端要如实标「未单独统计」。
+        r["used_tracked"] = r["id"] == "main"
+        if r.get("kind") == "local-engine":
+            r["status"] = "ok"
+            r["remaining"] = None
+            r["unlimited"] = True
+            r["detail"] = "本地推理不限量，没有额度上限"
+        elif r.get("placeholder"):
+            r["status"] = "unconfigured"
+            r["detail"] = "端点仍是占位符，该行额度不参与统计"
+        elif r.get("remaining") is None and r.get("status") != "error":
+            # 网关没给余额接口时不把配置责任推给用户：如实说明，继续自动统计用量。
+            r["status"] = "auto"
+            r["detail"] = _AUTO_DETAIL
+            r["no_source"] = False
     s = usage_summary()
     return {"providers": rows, "today": s["today"], "trend": s["trend"],
             "all_time": s["all_time"], "updated": int(time.time()),
+            "windows": windows, "balance": balance,
+            "llm_mode": cfg.get("llm_mode", "cloud"),
             "routing": p.get("routing", {})}
 
 
@@ -571,9 +1040,25 @@ def attach_free(tier_id, api_key, base_url="", model=""):
 # --------------------------------------------------------------------------- #
 # 自动路由：只有"短、无工具"的任务才走免费额度
 # --------------------------------------------------------------------------- #
+def _is_local_endpoint(endpoint):
+    """判断端点是否指向本机（本地推理引擎）。
+
+    本地引擎是用户显式配置的运行目标，绝不能被「免费额度自动路由」悄悄换成
+    云厂商 —— 那会让用户以为在用本地模型，其实请求早就发到云上去了，
+    既浪费本地算力，也让「离线可用」这个卖点形同虚设。
+    """
+    s = str(endpoint or "").strip().lower()
+    if not s:
+        return False
+    return any(h in s for h in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]", "::1"))
+
+
 def route(endpoint, model, key, messages, tools=None, strict=False):
     """返回 (endpoint, model, key, provider_id)。任何异常都原样返回，绝不影响聊天。"""
     try:
+        # 本地引擎优先：本地端点一律不参与自动路由
+        if _is_local_endpoint(endpoint):
+            return endpoint, model, key, "main"
         p = load_providers()
         r = p.get("routing") or {}
         if not r.get("auto"):

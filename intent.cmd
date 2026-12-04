@@ -7,5 +7,5 @@ setlocal
 set "PY="
 for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0find_python.ps1"') do set "PY=%%P"
 if not defined PY set "PY=python"
-"%PY%" "%~dp0chat.py" %*
+"%PY%" "%~dp0bootstrap.py" %*
 exit /b %ERRORLEVEL%

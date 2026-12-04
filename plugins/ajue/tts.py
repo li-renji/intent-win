@@ -18,14 +18,22 @@
     tts.speak("今天也要照顾好自己呀。")
     tts.speak_async("好的，我记下来了。")
 """
+import io
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+
+# 项目根目录与本地 TTS 模型目录：全部由本文件位置推导，换盘符/U 盘也能用。
+# tts.py 位于 <root>/plugins/ajue/tts.py，往上三层就是项目根。
+_INTENT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))
+_TTS_MODEL_DIR = os.path.join(_INTENT_ROOT, ".tts-models", "kokoro")
 
 # 微软 Edge 在线音色（免费，音质最自然）
 DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
@@ -104,6 +112,18 @@ PRESETS = [
         "voice": "",
         "note": "不联网也能说话，音色偏机械；仅在 Windows 上可用。",
     },
+    {
+        "id": "local",
+        "name": "本地 Kokoro（离线 · 永久免费）",
+        "kind": "local",
+        "base_url": "",
+        "model": "kokoro-v1.0.onnx",
+        "voice": "zm_yunjian",
+        "voices": ["zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang",
+                   "zf_xiaoxiao", "zf_xiaobei", "zf_xiaoni", "zf_xiaoyi"],
+        "note": "模型放在项目内 .tts-models/kokoro，完全离线可用；"
+                "需要 onnxruntime + numpy，首次加载约 1~6 秒。",
+    },
 ]
 
 # edge-tts 里比较常用、且中文友好的一批音色
@@ -130,6 +150,13 @@ DEFAULTS = {
         "model": "",
         "voice": "",
         "format": "mp3",
+        "speed": 1.0,
+    },
+    "local": {
+        "model_path": os.path.join(_TTS_MODEL_DIR, "kokoro-v1.0.onnx"),
+        "voices_path": os.path.join(_TTS_MODEL_DIR, "voices-v1.0.bin"),
+        "model": "kokoro-v1.0.onnx",
+        "voice": "zm_yunjian",
         "speed": 1.0,
     },
 }
@@ -262,10 +289,14 @@ def provider_chain():
         return ["edge", "sapi"]
     if p == "openai":
         return ["openai", "edge", "sapi"]
+    if p == "local":
+        return (["local"] if local_available() else []) + ["edge", "sapi"]
     if p == "sapi":
         return ["sapi"]
-    # auto
+    # auto：本地模型已就位时优先走离线通道，其次才联网
     chain = []
+    if local_available():
+        chain.append("local")
     if openai_available():
         chain.append("openai")
     if edge_available():
@@ -296,6 +327,12 @@ def info():
         "edge": edge_available(),
         "sapi": sapi_available(),
         "openai_ready": openai_available(),
+        "local": {
+            "available": local_available(),
+            "voice": (cfg.get("local") or {}).get("voice") or "zm_yunjian",
+            "model_path": local_cfg()["model_path"],
+            "voices_path": local_cfg()["voices_path"],
+        },
         "chain": provider_chain(),
         "config_path": _cfg_path(),
     }
@@ -537,6 +574,361 @@ def _speak_sapi(text):
 
 
 # --------------------------------------------------------------------------
+# 本地 Kokoro：onnxruntime + pypinyin，模型随项目走，完全离线
+#
+# 模型输入：tokens [1,N]（首尾补 0）、style [1,256]、speed [1]；
+# 输出 24kHz float32 波形。音色向量来自 voices-v1.0.bin（实为 npz，
+# 每个音色是 [510,1,256]，按音素个数取第 n-1 行）。
+# --------------------------------------------------------------------------
+_LOCAL_VOCAB = {
+    ";": 1, ":": 2, ",": 3, ".": 4, "!": 5, "?": 6, "—": 9, "…": 10,
+    '"': 11, "(": 12, ")": 13, "“": 14, "”": 15, " ": 16,
+    "\u0303": 17, "ʣ": 18, "ʥ": 19, "ʦ": 20, "ʨ": 21, "ᵝ": 22,
+    "\uAB67": 23, "A": 24, "I": 25, "O": 31, "Q": 33, "S": 35, "T": 36,
+    "W": 39, "Y": 41, "ᵊ": 42, "a": 43, "b": 44, "c": 45, "d": 46,
+    "e": 47, "f": 48, "h": 50, "i": 51, "j": 52, "k": 53, "l": 54,
+    "m": 55, "n": 56, "o": 57, "p": 58, "q": 59, "r": 60, "s": 61,
+    "t": 62, "u": 63, "v": 64, "w": 65, "x": 66, "y": 67, "z": 68,
+    "ɑ": 69, "ɐ": 70, "ɒ": 71, "æ": 72, "β": 75, "ɔ": 76, "ɕ": 77,
+    "ç": 78, "ɖ": 80, "ð": 81, "ʤ": 82, "ə": 83, "ɚ": 85, "ɛ": 86,
+    "ɜ": 87, "ɟ": 90, "ɡ": 92, "ɥ": 99, "ɨ": 101, "ɪ": 102, "ʝ": 103,
+    "ɯ": 110, "ɰ": 111, "ŋ": 112, "ɳ": 113, "ɲ": 114, "ɴ": 115,
+    "ø": 116, "ɸ": 118, "θ": 119, "œ": 120, "ɹ": 123, "ɾ": 125,
+    "ɻ": 126, "ʁ": 128, "ɽ": 129, "ʂ": 130, "ʃ": 131, "ʈ": 132,
+    "ʧ": 133, "ʊ": 135, "ʋ": 136, "ʌ": 138, "ɣ": 139, "ɤ": 140,
+    "χ": 142, "ʎ": 143, "ʒ": 147, "ʔ": 148, "ˈ": 156, "ˌ": 157,
+    "ː": 158, "ʰ": 162, "ʲ": 164, "↓": 169, "→": 171, "↗": 172,
+    "↘": 173, "ᵻ": 177,
+}
+
+# 拼音声母 -> IPA（字符串按字符拆成词表 token）
+_PINYIN_INITIALS = {
+    "b": "p", "p": "pʰ", "m": "m", "f": "f",
+    "d": "t", "t": "tʰ", "n": "n", "l": "l",
+    "g": "k", "k": "kʰ", "h": "x",
+    "j": "ʨ", "q": "ʨʰ", "x": "ɕ",
+    "zh": "ʈʂ", "ch": "ʈʂʰ", "sh": "ʂ", "r": "ɻ",
+    "z": "ʦ", "c": "ʦʰ", "s": "s",
+    "y": "j", "w": "w",
+}
+_PINYIN_FINALS = {
+    "a": "a", "o": "o", "e": "ɤ", "i": "i", "u": "u",
+    "ü": "y", "v": "y", "er": "ɚ",
+    "ai": "aɪ", "ei": "eɪ", "ui": "uɪ", "ao": "aʊ", "ou": "oʊ",
+    "iu": "iʊ", "ie": "iɛ", "üe": "yɛ", "ue": "yɛ",
+    "an": "an", "en": "ən", "in": "in", "un": "un", "ün": "yn",
+    "ang": "ɑŋ", "eng": "əŋ", "ing": "iŋ", "ong": "ʊŋ",
+    "ia": "ia", "iao": "iaʊ", "ian": "iɛn", "iang": "iɑŋ",
+    "iong": "iʊŋ", "ua": "ua", "uai": "uaɪ", "uan": "uan",
+    "uang": "uɑŋ", "uo": "uo", "üan": "yɛn",
+}
+_FINAL_KEYS = sorted(_PINYIN_FINALS, key=len, reverse=True)
+_PUNCT_TO_PHONEME = {
+    "，": ",", ",": ",", "。": ".", ".": ".", "？": "?", "?": "?",
+    "！": "!", "!": "!", "；": ";", ";": ";", "：": ":", ":": ":",
+    "—": "—", "…": "…", "“": "“", "”": "”", '"': '"',
+    "（": "(", "(": "(", "）": ")", ")": ")",
+}
+_LATIN_TO_PHONEME = {
+    "a": "a", "b": "b", "c": "s", "d": "d", "e": "e", "f": "f",
+    "g": "ɡ", "h": "h", "i": "i", "j": "ʤ", "k": "k", "l": "l",
+    "m": "m", "n": "n", "o": "o", "p": "p", "q": "k", "r": "ɹ",
+    "s": "s", "t": "t", "u": "u", "v": "v", "w": "w", "x": "x",
+    "y": "j", "z": "z",
+}
+_DIGIT_HAN = "零一二三四五六七八九"
+_LOCAL_SAMPLE_RATE = 24000
+_LOCAL_MODEL = None          # {"session": ..., "voices": ...}
+_local_lock = threading.Lock()
+
+
+def local_cfg():
+    """本地通道参数（路径永远来自模块位置，配置只可覆盖为绝对路径）。"""
+    cfg = load_config()
+    lc = dict(DEFAULTS["local"])
+    lc.update(cfg.get("local") or {})
+    for key in ("model_path", "voices_path"):
+        if not os.path.isabs(lc.get(key) or ""):
+            lc[key] = DEFAULTS["local"][key]
+    return lc
+
+
+def _voice_for(provider):
+    """按通道取当前配置里的音色（verify_tts_pipeline 等脚本会调用）。"""
+    p = (provider or "").strip().lower()
+    if p == "local":
+        return local_cfg().get("voice") or "zm_yunjian"
+    if p == "edge":
+        return (load_config().get("voice") or "").strip() or DEFAULT_VOICE
+    return ""
+
+
+def local_available():
+    """模型文件齐备且装了 onnxruntime + numpy 才算可用。"""
+    c = local_cfg()
+    if not (os.path.isfile(c["model_path"]) and os.path.isfile(c["voices_path"])):
+        return False
+    try:
+        import numpy  # noqa: F401
+        import onnxruntime  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _local_session():
+    """加载（并缓存）ONNX 会话与音色表；缺依赖时明确报错。"""
+    global _LOCAL_MODEL
+    with _local_lock:
+        if _LOCAL_MODEL is not None:
+            return _LOCAL_MODEL["session"], _LOCAL_MODEL["voices"]
+        c = local_cfg()
+        try:
+            import numpy as np
+            import onnxruntime as ort
+        except ImportError as e:
+            raise RuntimeError(
+                "本地 Kokoro 缺少依赖 %s，请安装 onnxruntime 和 numpy" % e)
+        for key in ("model_path", "voices_path"):
+            if not os.path.isfile(c[key]):
+                raise RuntimeError("本地 Kokoro 缺少模型文件：%s" % c[key])
+        session = ort.InferenceSession(c["model_path"],
+                                       providers=["CPUExecutionProvider"])
+        voices = np.load(c["voices_path"], allow_pickle=False)
+        _LOCAL_MODEL = {"session": session, "voices": voices}
+        return session, voices
+
+
+def preload_local():
+    """预热本地模型（桌宠启动时调用，避免第一句话卡住）。"""
+    try:
+        _local_session()
+        return True
+    except Exception:
+        return False
+
+
+def preload_edge():
+    """预热在线通道（本地通道不依赖它，保留给旧调用方）。"""
+    return edge_available()
+
+
+def reset_channels():
+    """丢弃缓存的模型/会话（换模型路径或测试回退时调用）。"""
+    global _LOCAL_MODEL
+    with _local_lock:
+        _LOCAL_MODEL = None
+
+
+def _is_han(ch):
+    return "\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf"
+
+
+def _syllable_to_ipa(syllable):
+    """一个拼音音节 -> IPA token 列表；声调数字只用来放重音标记。"""
+    s = (syllable or "").strip().lower().replace("ü", "v")
+    tone = ""
+    if s and s[-1] in "12345":
+        tone, s = s[-1], s[:-1]
+    initial = ""
+    for cand in ("zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n",
+                 "l", "g", "k", "h", "j", "q", "x", "r", "z", "c", "s",
+                 "y", "w"):
+        if s.startswith(cand) and (len(s) > len(cand) or cand in ("m", "n")):
+            initial, s = cand, s[len(cand):]
+            break
+    final = s or "ə"
+    ipa = ""
+    for key in _FINAL_KEYS:
+        if final == key or final.startswith(key):
+            ipa = _PINYIN_FINALS[key]
+            rest = final[len(key):]
+            ipa += "".join(_PINYIN_FINALS.get(c, c) for c in rest)
+            break
+    if not ipa:
+        ipa = "".join(_PINYIN_FINALS.get(c, c) for c in final)
+    head = ("ˈ" if tone in ("1", "2", "5") else "ˌ") if tone else ""
+    return list(head + _PINYIN_INITIALS.get(initial, "") + ipa)
+
+
+def _text_to_phonemes(text):
+    """文本 -> Kokoro 词表字符序列。中文走 pypinyin，标点/拉丁字母直映。"""
+    try:
+        from pypinyin import Style, lazy_pinyin
+    except ImportError:
+        raise RuntimeError("本地 Kokoro 缺少 pypinyin，请 pip install pypinyin")
+    out = []
+    han = []
+
+    def flush():
+        if not han:
+            return
+        for syl in lazy_pinyin("".join(han), style=Style.TONE3,
+                               neutral_tone_with_five=True):
+            out.extend(_syllable_to_ipa(syl))
+        del han[:]
+
+    for ch in (text or ""):
+        if _is_han(ch):
+            han.append(ch)
+            continue
+        flush()
+        if ch in _PUNCT_TO_PHONEME:
+            out.append(_PUNCT_TO_PHONEME[ch])
+        elif ch.isspace():
+            out.append(" ")
+        elif ch.isdigit():
+            for d in ch:
+                out.extend(_syllable_to_ipa(_DIGIT_HAN[int(d)]))
+        elif "a" <= ch.lower() <= "z":
+            out.extend(_LATIN_TO_PHONEME[ch.lower()])
+        # 其它符号直接忽略，不喂给模型
+    flush()
+    return "".join(p for p in out if p in _LOCAL_VOCAB)
+
+
+def _audio_to_wav(audio):
+    """24kHz float32 波形 -> 16bit PCM WAV 字节（标准库 wave）。"""
+    import wave
+    import numpy as np
+    pcm = np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0)
+    pcm = (pcm * 32767.0).astype("<i2")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_LOCAL_SAMPLE_RATE)
+        w.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
+def _synth_local(text, voice=None):
+    """本地合成：成功返回 (wav_bytes, 'wav', who)，失败返回 (None, '', msg)。"""
+    try:
+        import numpy as np
+        session, voices = _local_session()
+    except Exception as e:
+        return None, "", "本地 Kokoro 不可用：%s" % e
+    c = local_cfg()
+    name = voice or c.get("voice") or "zm_yunjian"
+    try:
+        phonemes = _text_to_phonemes(text)
+    except Exception as e:
+        return None, "", "本地 Kokoro 文本转音素失败：%s" % e
+    tokens = [_LOCAL_VOCAB[p] for p in phonemes if p in _LOCAL_VOCAB]
+    if not tokens:
+        return None, "", "本地 Kokoro：这段文本没有可合成的音素"
+    # 模型最多接受 510 个音素，首尾各补一个 0（pad）
+    tokens = tokens[:498]
+    try:
+        style = voices[name]
+    except KeyError:
+        return None, "", "本地 Kokoro 没有音色 %s" % name
+    style = style[min(len(tokens), len(style)) - 1]
+    try:
+        speed = float(c.get("speed") or 1.0)
+    except (TypeError, ValueError):
+        speed = 1.0
+    speed = min(2.0, max(0.5, speed))
+    feed = {
+        "tokens": np.array([[0] + tokens + [0]], dtype=np.int64),
+        "style": np.asarray(style, dtype=np.float32),
+        "speed": np.array([speed], dtype=np.float32),
+    }
+    try:
+        with _local_lock:
+            audio = session.run(None, feed)[0].ravel()
+    except Exception as e:
+        return None, "", "本地 Kokoro 推理失败：%s" % e
+    if audio.size == 0 or not np.isfinite(audio).any():
+        return None, "", "本地 Kokoro 没有产出有效音频"
+    return _audio_to_wav(audio), "wav", "本地 Kokoro · %s" % name
+
+
+def _play_bytes(data, ext, who=""):
+    """把内存音频写临时文件并同步播放（供本地通道/流式调用）。"""
+    path = _write_temp(data, _ext_for(ext))
+    try:
+        return _play_file(path)
+    finally:
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+
+
+_HARD_CUT = "。！？!?；;\n"
+_SOFT_CUT = "，,、：:—-"
+
+
+class _Stream:
+    """边收文本边切句合成播放；feed/finish/join 接口与原实现一致。"""
+
+    def __init__(self, voice=None, provider=None):
+        self.voice = voice
+        self.provider = provider or (load_config().get("provider") or "auto")
+        self._buf = ""
+        self._q = queue.Queue()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def feed(self, text):
+        self._buf += text or ""
+        while True:
+            cut = -1
+            for i, ch in enumerate(self._buf):
+                if ch in _HARD_CUT:
+                    cut = i
+                    break
+            if cut < 0 and len(self._buf) >= 24:
+                for i, ch in enumerate(self._buf[:24]):
+                    if ch in _SOFT_CUT:
+                        cut = i
+                        break
+                if cut < 0:
+                    cut = 23
+            if cut < 0:
+                break
+            seg = self._buf[:cut + 1].strip()
+            self._buf = self._buf[cut + 1:]
+            if seg:
+                self._q.put(seg)
+
+    def finish(self):
+        if self._buf.strip():
+            self._q.put(self._buf.strip())
+        self._buf = ""
+        self._q.put(None)
+
+    def join(self, timeout=None):
+        self._thread.join(timeout=timeout)
+
+    def _run(self):
+        cfg = load_config()
+        while True:
+            seg = self._q.get()
+            if seg is None:
+                break
+            clean = _strip_md(seg)
+            for ch in provider_chain():
+                if ch == "local":
+                    data, ext, who = _synth_local(clean, self.voice)
+                elif ch == "edge":
+                    data, ext, who = _synth_edge(
+                        clean, self.voice or cfg.get("voice") or DEFAULT_VOICE,
+                        cfg.get("rate") or "+0%", cfg.get("volume") or "+0%")
+                else:
+                    continue
+                if data:
+                    _play_bytes(data, ext, who)
+                    break
+
+
+def BeginStream(voice=None, provider=None):
+    return _Stream(voice, provider)
+
+
+# --------------------------------------------------------------------------
 # 对外主入口
 # --------------------------------------------------------------------------
 def _strip_md(text):
@@ -568,6 +960,17 @@ def speak(text, voice=None):
 
     errors = []
     for ch in provider_chain():
+        if ch == "local":
+            lv = voice if voice and voice != DEFAULT_VOICE else None
+            data, ext, who = _synth_local(clean, lv)
+            if data:
+                ok, detail = _play_bytes(data, ext, who)
+                if ok:
+                    return True, "%s 合成并播放成功" % who
+                errors.append("%s：%s" % (who, detail))
+                continue
+            errors.append(who)
+            continue
         if ch == "openai":
             data, ext, who = _synth_openai(clean)
             if data:
@@ -611,9 +1014,9 @@ def speak(text, voice=None):
             errors.append(detail)
 
     if not errors:
-        return False, ("当前没有任何可用 TTS：Windows 系统语音也不可用。"
-                       "可 pip install edge-tts，或在桌宠「语音」里"
-                       "填一家 OpenAI 兼容厂商。")
+        return False, ("当前没有任何可用 TTS：本地 Kokoro 模型/依赖缺失，"
+                       "Windows 系统语音也不可用。可 pip install edge-tts，"
+                       "或在桌宠「语音」里填一家 OpenAI 兼容厂商。")
     return False, "；".join(errors)
 
 
@@ -629,9 +1032,15 @@ def list_voices():
     """给 UI 用：[{id, name, note}]。"""
     out = []
     chain = provider_chain()
+    if "local" in chain:
+        for p in PRESETS:
+            if p.get("id") == "local":
+                for v in (p.get("voices") or []):
+                    out.append({"id": v, "name": v, "kind": "本地"})
     if "openai" in chain:
         for v in _openai_voices():
             out.append({"id": v, "name": v, "kind": "API"})
+    edge_online = False
     if "edge" in chain or edge_available():
         if edge_available():
             try:
@@ -646,11 +1055,12 @@ def list_voices():
                             for v in vs if str(v.get("Locale", ""))
                             .lower().startswith("zh")]
                 out.extend(asyncio.run(_run()))
-                return out
+                edge_online = True
             except Exception:
                 pass
-        for v in EDGE_ZH_VOICES:
-            out.append({"id": v, "name": v, "kind": "Edge"})
+        if not edge_online:
+            for v in EDGE_ZH_VOICES:
+                out.append({"id": v, "name": v, "kind": "Edge"})
     if not out and sapi_available():
         out.append({"id": "sapi", "name": "系统默认语音", "kind": "系统"})
     return out
@@ -689,6 +1099,10 @@ def apply_preset(preset_id):
                 }
             elif kind == "sapi":
                 patch = {"preset": pid, "provider": "sapi"}
+            elif kind == "local":
+                lv = p.get("voice") or "zm_yunjian"
+                patch = {"preset": pid, "provider": "local", "voice": lv,
+                         "local": {"voice": lv}}
             else:
                 patch = {"preset": pid, "provider": "edge",
                          "voice": p.get("voice") or DEFAULT_VOICE}

@@ -84,3 +84,13 @@ workbench/quota_report.json
 workbench/data/
 workbench/*.tmp
 workbench/*.log
+
+# 本地 TTS 模型（GB级二进制，不入源码仓）
+.tts-models/
+
+# 本机 MCP 配置含绝对路径/本机绑定，不入仓
+mcp_servers.json
+
+# 恢复过程备份文件
+*.bak.restore
+_bak_boot/

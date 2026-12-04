@@ -1,0 +1,22 @@
+[
+  {
+    "name": "intent-plugins",
+    "command": "D:/INTENT-win/runtime/python/python.exe",
+    "args": [
+      "D:/INTENT-win/tools/qdplugin_mcp_server.py",
+      "D:/INTENT-win/plugins"
+    ],
+    "cwd": "D:/INTENT-win",
+    "env": {}
+  },
+  {
+    "_comment": "把 DeepSeek Harness 的 tool 类插件变成 MCP server 后，本体即可调用。详见 tools/dsh_mcp_bridge/README.md",
+    "name": "dsh-bridge",
+    "command": "node",
+    "args": [
+      "D:/INTENT-win/tools/dsh_mcp_bridge/server.js"
+    ],
+    "cwd": "D:/INTENT-win/tools/dsh_mcp_bridge",
+    "env": {}
+  }
+]

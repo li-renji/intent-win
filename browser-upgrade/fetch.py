@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -27,7 +28,7 @@ if not url:
     print("NO_URL"); sys.exit(1)
 
 # 2) download immediately
-out = "D:/INTENT-win/browser-upgrade/browser-upgrade.zip"
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser-upgrade.zip")
 req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
 with urllib.request.urlopen(req, timeout=120) as resp:
     data = resp.read()
