@@ -1710,6 +1710,51 @@ textarea{font-size:14.5px!important;line-height:1.7!important}
 .side-foot .btn{justify-content:flex-start!important;padding-left:10px!important}
 /* ---- 6) 思考 / 工具 / 修改：保持一行式，字距更紧、颜色更淡 ---- */
 .trace-row{letter-spacing:-.06em!important;font-size:12.5px!important}
+
+/* ============================================================
+   7) 排版精修层（Quiet Minimal · Typography，2026-12-04）
+   目标：模块化字号比例 / 三档色阶主次 / 680px 阅读行宽 / 首屏焦点。
+   本层只调字号、字重、色阶、间距、行宽——不碰背景色与布局开关。
+   一键回滚：删掉本段第 7 节即可回到上一版。
+   ============================================================ */
+:root,html[data-theme="light"]{
+  --qm-font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --qm-xs:12.5px;--qm-sm:13.5px;--qm-md:16px;--qm-lg:20px;
+}
+body{font-family:var(--qm-font)!important}
+
+/* 7.1 首屏：一个大字焦点 + 分层副标题，消灭空荡感 */
+.empty{justify-content:center!important;padding-bottom:48px!important;gap:0!important}
+.empty h2{
+  font-size:44px!important;font-weight:300!important;letter-spacing:-.045em!important;
+  color:var(--txt)!important;line-height:1.15!important;margin:0 0 22px!important;
+}
+.empty h2::after{
+  content:"";display:block;width:26px;height:2px;border-radius:2px;
+  background:var(--ur-accent)!important;margin:24px auto 0!important;
+}
+.empty p{font-size:var(--qm-md)!important;color:var(--sub)!important;margin:0!important;line-height:1.7!important}
+.empty-sub{font-size:var(--qm-sm)!important;color:var(--ter)!important;margin-top:14px!important}
+
+/* 7.2 正文：模块化比例 + 680px 阅读行宽 */
+.msg.ai .bubble{font-size:var(--qm-md)!important;line-height:1.85!important;max-width:680px!important}
+.msg.me .bubble{font-size:15.5px!important;line-height:1.75!important}
+.bubble .md-p{margin:0 0 13px!important;line-height:1.85!important}
+.bubble .md-h{font-size:var(--qm-lg)!important;font-weight:600!important;letter-spacing:-.02em!important;
+  margin:24px 0 10px!important;line-height:1.4!important}
+.bubble ul,.bubble ol{line-height:1.85!important;margin:0 0 13px!important}
+.msg{margin-bottom:32px!important}
+
+/* 7.3 色阶主次：正文最强 → 思考次强 → 元信息最弱 */
+.trace-row{font-size:var(--qm-sm)!important;color:var(--sub)!important;line-height:1.6!important}
+.tr-sum{color:var(--sub)!important;font-weight:500!important}
+.tr-meta,.tr-state{color:var(--ter)!important;font-size:var(--qm-xs)!important}
+.ib-hint{font-size:var(--qm-xs)!important;opacity:1!important}
+textarea{font-size:var(--qm-md)!important;line-height:1.6!important}
+
+/* 7.4 顶栏与左栏：16px 主标题，13.5px 列表项 */
+.tb-title{font-size:var(--qm-md)!important;font-weight:600!important;letter-spacing:-.01em!important}
+.conv,.side-foot .btn{font-size:var(--qm-sm)!important}
 </style>
 </head>
 <body>

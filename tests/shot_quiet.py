@@ -126,7 +126,7 @@ try:
     check("快捷任务改为纯文字标签（文字默认可见）", r.get("tOpacity") == "1", "opacity=" + str(r.get("tOpacity")))
     check("快捷任务去渐变实心底", "rgba(0, 0, 0, 0)" in r["coreBg"] or "transparent" in r["coreBg"], r["coreBg"])
     check("装饰图标已省略", r["icDisplay"] == "none" and r["dotDisplay"] == "none", (r["icDisplay"], r["dotDisplay"]))
-    check("正文放大到 15px / 行高 1.8", r["bubFont"] == "15px" and r["bubLine"] != "normal", (r["bubFont"], r["bubLine"]))
+    check("正文模块化字号（用户15.5/AI16）", r["bubFont"] in ("15.5px", "16px") and r["bubLine"] != "normal", (r["bubFont"], r["bubLine"]))
 
     # ---- 2) 三层配色红线不回归（深色）----
     ev("document.documentElement.removeAttribute('data-theme');document.documentElement.setAttribute('data-glass','off');1")
@@ -166,6 +166,37 @@ try:
     check("侧栏打开后开关仍可见", r["btnVisible"] == "visible", r["btnVisible"])
     check("弹窗仍不透明", not r["bg"].startswith("rgba") or r["bg"].endswith(", 1)"), r["bg"])
     shot("ui_quiet_panel.png")
+
+    # ---- 5) 首屏空状态（用户打开界面第一眼看到的，此前脚本一直把它隐藏）----
+    ev("(()=>{const p=document.getElementById('sidePanel');if(p&&p.classList.contains('open'))"
+       "document.getElementById('sideToggleBtn').click();return 1;})()")
+    time.sleep(0.5)
+    def show_empty():
+        force_visible()
+        ev(r"""(()=>{
+            const d=document.getElementById('demoSeed'); if(d) d.remove();
+            let e=document.getElementById('emptyHint');
+            if(!e){
+              e=document.createElement('div'); e.className='empty'; e.id='emptyHint';
+              e.innerHTML='<h2>intent</h2><p>本地 AI 智能体 · 与奇点 OS 对齐</p>'
+                +'<p class="empty-sub">在下方输入，或点击左下角「设置」配置模型接口</p>';
+              document.getElementById('msgs').appendChild(e);
+            }
+            e.style.display='flex'; e.style.visibility='visible'; e.style.opacity='1';
+            return true;})()""")
+        time.sleep(0.4)
+    show_empty()
+    r = ev(r"""(()=>{const h=document.querySelector('.empty h2'),p=document.querySelector('.empty p');
+        return {hFont:h?getComputedStyle(h).fontSize:'?',hWeight:h?getComputedStyle(h).fontWeight:'?',
+                pFont:p?getComputedStyle(p).fontSize:'?',
+                visible:getComputedStyle(document.getElementById('emptyHint')).display};})()""")
+    print("【首屏空状态】", json.dumps(r, ensure_ascii=False))
+    check("首屏大标题 44px 焦点", r["hFont"] == "44px" and r["hWeight"] == "300", r)
+    check("副标题 16px 层次", r["pFont"] == "16px", r["pFont"])
+    s = cdp.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False}, timeout=10)
+    with open(os.path.join(OUT, "ui_quiet_empty.png"), "wb") as f:
+        f.write(base64.b64decode(s["data"]))
+    print("  截图 -> ui_quiet_empty.png")
 
     print("\n=== 结果：%d 失败 ===" % fails)
 finally:
